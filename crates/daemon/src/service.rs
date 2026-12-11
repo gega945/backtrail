@@ -1,0 +1,257 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use backtrail_core::config::Config;
+use backtrail_core::db::now_ms;
+use backtrail_core::features::{normalize, Feature, SessionKind};
+use backtrail_core::paths::Paths;
+use backtrail_core::protocol::{CollectorState, Request, Response, Status};
+use backtrail_core::timeutil::local_midnight_ms;
+use backtrail_core::{consts, db, store};
+
+use crate::writer::{self, LastError, Msg};
+use crate::{autostart, sysinfo};
+
+pub struct Service {
+    paths: Paths,
+    exe: std::path::PathBuf,
+    session: SessionKind,
+    started: Instant,
+    config: Mutex<Config>,
+    tx: SyncSender<Msg>,
+    last_error: LastError,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn load_config(paths: &Paths, session: SessionKind) -> Result<Config, String> {
+    let mut cfg = Config::load(&paths.config_file()).map_err(|e| e.to_string())?;
+    for (f, reason) in normalize(&mut cfg, session) {
+        tracing::warn!(
+            feature = f.key(),
+            ?reason,
+            "feature disabled: dependencies not met"
+        );
+    }
+    Ok(cfg)
+}
+
+impl Service {
+    fn apply_config(&self, cfg: &Config) {
+        let want = cfg.features.contains(Feature::Autostart);
+        if let Err(e) = autostart::set_autostart(&self.paths.autostart_file(), &self.exe, want) {
+            tracing::error!("autostart update failed: {e}");
+            self.set_error(format!("autostart update failed: {e}"));
+        }
+        tracing::info!(
+            features = cfg.features.iter().count(),
+            "configuration applied"
+        );
+    }
+
+    fn set_error(&self, text: String) {
+        if let Ok(mut g) = self.last_error.lock() {
+            *g = Some(text);
+        }
+    }
+
+    fn reload(&self) -> Response {
+        match load_config(&self.paths, self.session) {
+            Ok(cfg) => {
+                self.apply_config(&cfg);
+                *self.config.lock().unwrap() = cfg;
+                Response::Ok
+            }
+            Err(e) => {
+                tracing::error!("reload failed: {e}");
+                self.set_error(format!("reload failed: {e}"));
+                Response::Error { message: e }
+            }
+        }
+    }
+
+    fn status(&self) -> Response {
+        let cfg = self.config.lock().unwrap().clone();
+        let db_path = self.paths.db_file();
+        let mut db_size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+        let mut wal = db_path.as_os_str().to_owned();
+        wal.push("-wal");
+        db_size += std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        let events_today = db::open_readonly(&db_path)
+            .ok()
+            .flatten()
+            .and_then(|c| store::count_since(&c, local_midnight_ms(now_ms())).ok())
+            .unwrap_or(0);
+        let collectors = Feature::ALL
+            .into_iter()
+            .filter(|f| cfg.features.contains(*f))
+            .map(|f| CollectorState {
+                name: f.key().to_string(),
+                active: false,
+                note: Some("collector not implemented yet".into()),
+            })
+            .collect();
+        Response::Status(Status {
+            version: consts::VERSION.to_string(),
+            uptime_secs: self.started.elapsed().as_secs(),
+            rss_kb: sysinfo::rss_kb(),
+            collectors,
+            db_size_bytes: db_size,
+            db_size_warning: db_size > cfg.db.size_warn_mb.saturating_mul(1024 * 1024),
+            events_today,
+            last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+        })
+    }
+
+    fn wipe(&self) -> Response {
+        let (rtx, rrx) = sync_channel(1);
+        if self.tx.send(Msg::Wipe(rtx)).is_err() {
+            return Response::Error {
+                message: "writer is not running".into(),
+            };
+        }
+        match rrx.recv_timeout(Duration::from_secs(120)) {
+            Ok(Ok(())) => Response::Ok,
+            Ok(Err(m)) => Response::Error { message: m },
+            Err(_) => Response::Error {
+                message: "wipe timed out".into(),
+            },
+        }
+    }
+
+    fn handle(&self, req: Request) -> Response {
+        match req {
+            Request::Status => self.status(),
+            Request::Reload => self.reload(),
+            Request::Wipe => self.wipe(),
+            Request::Shutdown => {
+                self.shutdown
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Response::Ok
+            }
+        }
+    }
+}
+
+fn serve_connection(svc: &Service, stream: UnixStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut line = String::new();
+    let limited = match stream.try_clone() {
+        Ok(s) => s.take(64 * 1024),
+        Err(_) => return,
+    };
+    if BufReader::new(limited).read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let reply = match serde_json::from_str::<Request>(line.trim()) {
+        Ok(req) => svc.handle(req),
+        Err(e) => Response::Error {
+            message: format!("bad request: {e}"),
+        },
+    };
+    let mut out = serde_json::to_string(&reply).unwrap_or_else(|_| "{\"result\":\"ok\"}".into());
+    out.push('\n');
+    let mut stream = stream;
+    let _ = stream.write_all(out.as_bytes());
+}
+
+fn bind_socket(path: &Path) -> std::io::Result<UnixListener> {
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Result<(), String> {
+    backtrail_core::fsutil::create_private_dir(&paths.state_dir).map_err(|e| e.to_string())?;
+    backtrail_core::fsutil::create_private_dir(&paths.runtime_dir).map_err(|e| e.to_string())?;
+
+    let _lock = match crate::lock::acquire(&paths.lock_file()).map_err(|e| e.to_string())? {
+        Some(l) => l,
+        None => return Err("another instance is already running".into()),
+    };
+
+    let config = load_config(&paths, session)?;
+    let conn = db::open_rw(&paths.db_file()).map_err(|e| e.to_string())?;
+    let recovery = store::start_run(&conn, now_ms(), consts::VERSION).map_err(|e| e.to_string())?;
+    if recovery.closed_runs > 0 {
+        tracing::warn!(
+            runs = recovery.closed_runs,
+            "previous run ended unexpectedly, gap recorded"
+        );
+    }
+
+    let listener = bind_socket(&paths.socket_file()).map_err(|e| format!("socket: {e}"))?;
+
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGHUP,
+    ])
+    .map_err(|e| e.to_string())?;
+    {
+        let flag = Arc::clone(&shutdown);
+        let socket = paths.socket_file();
+        std::thread::Builder::new()
+            .name("signals".into())
+            .spawn(move || {
+                if signals.forever().next().is_some() {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = UnixStream::connect(&socket);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    let (tx, rx) = sync_channel(writer::CHANNEL_CAPACITY);
+    let last_error: LastError = Arc::new(Mutex::new(None));
+    let settings = writer::WriterSettings {
+        batch: Duration::from_secs(config.tuning.batch_secs.clamp(1, 5)),
+        batch_max_events: config.tuning.batch_max_events.max(1),
+        heartbeat: Duration::from_secs(consts::HEARTBEAT_SECS),
+    };
+    let run_id = recovery.run_id;
+    let writer_errors = Arc::clone(&last_error);
+    let writer_thread = std::thread::Builder::new()
+        .name("writer".into())
+        .spawn(move || writer::run(conn, run_id, rx, settings, writer_errors))
+        .map_err(|e| e.to_string())?;
+
+    let svc = Service {
+        paths: paths.clone(),
+        exe,
+        session,
+        started: Instant::now(),
+        config: Mutex::new(config.clone()),
+        tx: tx.clone(),
+        last_error,
+        shutdown: Arc::clone(&shutdown),
+    };
+    svc.apply_config(&config);
+    tracing::info!(version = consts::VERSION, "service started");
+
+    while !shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => serve_connection(&svc, stream),
+            Err(e) => {
+                tracing::error!("accept failed: {e}");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    tracing::info!("shutting down");
+    let _ = tx.send(Msg::Stop);
+    let _ = writer_thread.join();
+    let _ = std::fs::remove_file(paths.socket_file());
+    tracing::info!("service stopped");
+    Ok(())
+}

@@ -1,0 +1,24 @@
+[package]
+name = "backtrail-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Backtrail background service (backtraild)"
+
+[[bin]]
+name = "backtraild"
+path = "src/main.rs"
+
+[dependencies]
+backtrail-core = { version = "0.1.0", path = "../core" }
+rusqlite = "0.44.0"
+serde_json = "1.0.157"
+signal-hook = "0.4.6"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

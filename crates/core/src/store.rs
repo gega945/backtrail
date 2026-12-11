@@ -1,0 +1,165 @@
+use rusqlite::{params, Connection};
+
+use crate::events::{encode_path, Event, FileEvent, SystemEvent};
+
+pub struct Recovery {
+    pub closed_runs: usize,
+    pub run_id: i64,
+}
+
+pub fn start_run(conn: &Connection, now: i64, version: &str) -> rusqlite::Result<Recovery> {
+    let tx = conn.unchecked_transaction()?;
+    let mut closed_runs = 0;
+    let stale: Vec<(i64, i64, Option<i64>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, COALESCE(start_ts, 0), last_alive_ts FROM daemon_runs WHERE end_ts IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (id, start, alive) in stale {
+        let end = alive.unwrap_or(start).max(start);
+        tx.execute(
+            "UPDATE daemon_runs SET end_ts = ?1 WHERE id = ?2",
+            params![end, id],
+        )?;
+        tx.execute(
+            "UPDATE window_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+            params![end],
+        )?;
+        tx.execute(
+            "UPDATE idle_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+            params![end],
+        )?;
+        tx.execute(
+            "INSERT INTO system_events(ts, kind, detail) VALUES (?1, 'gap', ?2)",
+            params![
+                end,
+                format!(
+                    "{{\"from\":{end},\"to\":{now},\"reason\":\"service stopped unexpectedly\"}}"
+                )
+            ],
+        )?;
+        closed_runs += 1;
+    }
+    tx.execute(
+        "INSERT INTO daemon_runs(start_ts, end_ts, last_alive_ts, version) VALUES (?1, NULL, ?1, ?2)",
+        params![now, version],
+    )?;
+    let run_id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(Recovery {
+        closed_runs,
+        run_id,
+    })
+}
+
+pub fn heartbeat(conn: &Connection, run_id: i64, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE daemon_runs SET last_alive_ts = ?1 WHERE id = ?2",
+        params![now, run_id],
+    )?;
+    Ok(())
+}
+
+pub fn finish_run(conn: &Connection, run_id: i64, now: i64) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE daemon_runs SET end_ts = ?1, last_alive_ts = ?1 WHERE id = ?2",
+        params![now, run_id],
+    )?;
+    tx.execute(
+        "UPDATE window_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+        params![now],
+    )?;
+    tx.execute(
+        "UPDATE idle_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+        params![now],
+    )?;
+    tx.commit()
+}
+
+fn intern_path(conn: &Connection, path: &std::path::Path) -> rusqlite::Result<i64> {
+    let e = encode_path(path);
+    conn.execute(
+        "INSERT OR IGNORE INTO paths(path, name, raw) VALUES (?1, ?2, ?3)",
+        params![e.text, e.name, e.raw],
+    )?;
+    conn.query_row(
+        "SELECT id FROM paths WHERE path = ?1 AND raw = ?2",
+        params![e.text, e.raw],
+        |r| r.get(0),
+    )
+}
+
+fn insert_file(conn: &Connection, e: &FileEvent) -> rusqlite::Result<()> {
+    let path_id = intern_path(conn, &e.path)?;
+    let old_id = match &e.old_path {
+        Some(p) => Some(intern_path(conn, p)?),
+        None => None,
+    };
+    conn.execute(
+        "INSERT INTO file_events(ts, op, path_id, old_path_id, is_dir, count) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![e.ts, e.op.as_str(), path_id, old_id, e.is_dir as i64, e.count],
+    )?;
+    Ok(())
+}
+
+fn insert_system(conn: &Connection, e: &SystemEvent) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO system_events(ts, kind, detail) VALUES (?1, ?2, ?3)",
+        params![e.ts, e.kind.as_str(), e.detail],
+    )?;
+    Ok(())
+}
+
+pub fn write_batch(conn: &Connection, events: &[Event]) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for ev in events {
+        match ev {
+            Event::File(f) => insert_file(&tx, f)?,
+            Event::System(s) => insert_system(&tx, s)?,
+        }
+    }
+    tx.commit()
+}
+
+pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for table in [
+        "file_events",
+        "trash_map",
+        "paths",
+        "window_spans",
+        "app_events",
+        "apps",
+        "idle_spans",
+        "system_events",
+    ] {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    tx.execute(
+        "DELETE FROM daemon_runs WHERE id != ?1",
+        params![keep_run_id],
+    )?;
+    tx.commit()?;
+    conn.execute_batch("INSERT INTO paths_fts(paths_fts) VALUES('rebuild'); VACUUM;")?;
+    Ok(())
+}
+
+pub fn count_since(conn: &Connection, since_ms: i64) -> rusqlite::Result<u64> {
+    let mut total = 0i64;
+    for sql in [
+        "SELECT count(*) FROM file_events WHERE ts >= ?1",
+        "SELECT count(*) FROM window_spans WHERE start_ts >= ?1",
+        "SELECT count(*) FROM app_events WHERE ts >= ?1",
+        "SELECT count(*) FROM idle_spans WHERE start_ts >= ?1",
+        "SELECT count(*) FROM system_events WHERE ts >= ?1 AND kind != 'gap'",
+    ] {
+        total += conn.query_row(sql, params![since_ms], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(total.max(0) as u64)
+}
+
+#[cfg(test)]
+mod tests;

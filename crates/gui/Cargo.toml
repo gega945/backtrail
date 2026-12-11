@@ -1,0 +1,14 @@
+[package]
+name = "backtrail-gui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Backtrail window (backtrail)"
+
+[[bin]]
+name = "backtrail"
+path = "src/main.rs"
+
+[dependencies]

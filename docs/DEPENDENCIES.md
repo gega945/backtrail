@@ -1,0 +1,17 @@
+# Dependencies
+
+Every dependency is listed with a one-line reason and its license.
+All licenses must be compatible with GPL-3.0-or-later.
+
+| Crate | Used in | Why | License |
+|---|---|---|---|
+| `rusqlite` (feature `bundled`) | core | SQLite storage; `bundled` avoids depending on the system SQLite version | MIT |
+| `serde` | core | Derive (de)serialization for config and socket messages | MIT OR Apache-2.0 |
+| `toml` | core | Read and write `config.toml` | MIT OR Apache-2.0 |
+| `serde_json` | core, daemon | JSON lines protocol on the control socket | MIT OR Apache-2.0 |
+| `signal-hook` | daemon | Clean shutdown on SIGTERM/SIGINT without `unsafe` | MIT OR Apache-2.0 |
+| `tracing` | daemon | Logging (counters and errors only, never event contents) | MIT |
+| `tracing-subscriber` | daemon | Formatting and writing log lines | MIT |
+| `tracing-appender` | daemon | Log file output | MIT |
+| `libc` | core | Local-midnight calculation (`localtime_r`, `mktime`) and later `ioprio_set`; each `unsafe` block carries a SAFETY comment | MIT OR Apache-2.0 |
+| `tempfile` (dev only) | core, daemon | Temporary directories in tests | MIT OR Apache-2.0 |

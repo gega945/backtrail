@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/daemon", "crates/gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["gega945"]
+license = "GPL-3.0-or-later"
+rust-version = "1.100"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

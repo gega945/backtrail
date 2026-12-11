@@ -1,0 +1,8 @@
+/target
+PLAN.md
+*.db
+*.db-wal
+*.db-shm
+*.log
+.idea/
+.vscode/
