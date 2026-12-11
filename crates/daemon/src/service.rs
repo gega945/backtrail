@@ -197,14 +197,11 @@ impl Service {
 
     fn wipe(&self) -> Response {
         let cfg = self.config.lock().unwrap().clone();
+        drop(self.files.lock().unwrap().take());
         drop(self.system.lock().unwrap().take());
         drop(self.desktop.lock().unwrap().take());
         let response = self.wipe_history();
-        if response == Response::Ok {
-            self.history_floor
-                .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
-        }
-        self.apply_desktop_config(&cfg);
+        self.apply_config(&cfg);
         response
     }
 
@@ -216,7 +213,11 @@ impl Service {
             };
         }
         match rrx.recv_timeout(Duration::from_secs(120)) {
-            Ok(Ok(())) => Response::Ok,
+            Ok(Ok(floor)) => {
+                self.history_floor
+                    .store(floor, std::sync::atomic::Ordering::Relaxed);
+                Response::Ok
+            }
             Ok(Err(m)) => Response::Error { message: m },
             Err(_) => Response::Error {
                 message: "wipe timed out".into(),

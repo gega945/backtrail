@@ -245,7 +245,7 @@ impl Journal {
         }
         if self.deletion_log {
             let due = Instant::now() + Duration::from_millis(750);
-            self.deletes.insert(
+            let previous = self.deletes.insert(
                 path.clone(),
                 Move {
                     path,
@@ -255,6 +255,16 @@ impl Journal {
                     trash: false,
                 },
             );
+            // A second deletion of the same path is a separate event.
+            if let Some(previous) = previous {
+                self.direct(
+                    FileOp::Delete,
+                    previous.path,
+                    None,
+                    previous.dir,
+                    previous.ts,
+                );
+            }
             self.schedule(due);
         } else {
             self.direct(FileOp::Delete, path, None, dir, ts);

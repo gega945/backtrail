@@ -31,6 +31,7 @@ impl Drop for Process {
     }
 }
 
+#[track_caller]
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !ready() {
@@ -252,14 +253,14 @@ fn x11_records_activity_without_retaining_hidden_titles() {
         cursor();
         read("SELECT count(*) FROM window_spans WHERE end_ts IS NULL") == 1
     });
-    lock(true);
     wait_until(|| {
+        lock(true);
         cursor();
         read("SELECT count(*) FROM window_spans WHERE end_ts IS NULL") == 0
     });
     assert_eq!(read("SELECT count(*) FROM system_events"), 0);
-    lock(false);
     wait_until(|| {
+        lock(false);
         cursor();
         read("SELECT count(*) FROM window_spans WHERE end_ts IS NULL") == 1
     });
@@ -273,13 +274,13 @@ fn x11_records_activity_without_retaining_hidden_titles() {
         ))
         .unwrap()
     };
-    sleep_signal(true);
     wait_until(|| {
+        sleep_signal(true);
         cursor();
         read("SELECT count(*) FROM window_spans WHERE end_ts IS NULL") == 0
     });
-    sleep_signal(false);
     wait_until(|| {
+        sleep_signal(false);
         cursor();
         read("SELECT count(*) FROM window_spans WHERE end_ts IS NULL") == 1
     });
@@ -316,8 +317,10 @@ fn x11_records_activity_without_retaining_hidden_titles() {
     let mut recording = start_daemon();
     wait_until(|| send(&paths.socket_file(), &Request::Status).is_ok());
     wait_until(|| read("SELECT count(*) FROM system_events WHERE kind='boot'") == 1);
-    lock(true);
-    wait_until(|| read("SELECT count(*) FROM system_events WHERE kind='lock'") == 1);
+    wait_until(|| {
+        lock(true);
+        read("SELECT count(*) FROM system_events WHERE kind='lock'") == 1
+    });
     assert_eq!(
         send(&paths.socket_file(), &Request::Wipe).unwrap(),
         Response::Ok

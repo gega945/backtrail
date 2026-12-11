@@ -509,6 +509,77 @@ fn files_are_private_and_wipe_keeps_service_working() {
 }
 
 #[test]
+fn wipe_discards_pending_file_events_and_resumes_recording() {
+    let env = Env::new();
+    let root = env.root.join("watch");
+    std::fs::create_dir(&root).unwrap();
+    let old = root.join("queued-before-wipe.txt");
+    std::fs::write(&old, "first version").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root.clone());
+    cfg.features.set(Feature::Files, true);
+    cfg.tuning.modify_coalesce_secs = 60;
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+
+    std::fs::write(&old, "pending change").unwrap();
+    assert_eq!(
+        send(&env.paths.socket_file(), &Request::Wipe).unwrap(),
+        Response::Ok
+    );
+    assert!(env.status().folders.iter().any(|folder| folder.active));
+    std::fs::write(root.join("after-wipe.txt"), "new file").unwrap();
+    assert_eq!(
+        send(&env.paths.socket_file(), &Request::Shutdown).unwrap(),
+        Response::Ok
+    );
+    assert!(wait_exit(&mut child).success());
+
+    let db_file = env.paths.db_file();
+    assert_eq!(
+        count(
+            &db_file,
+            "SELECT count(*) FROM paths WHERE name='queued-before-wipe.txt'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &db_file,
+            "SELECT count(*) FROM paths WHERE name='after-wipe.txt'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn repeated_deletions_of_the_same_path_are_not_dropped() {
+    let env = Env::new();
+    let root = env.root.join("watch");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("recreated.txt");
+    std::fs::write(&file, "old").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root);
+    cfg.features.set(Feature::Files, true);
+    cfg.features.set(Feature::DeletionLog, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "new").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='delete'"
+        ),
+        2
+    );
+}
+
+#[test]
 fn garbage_request_gets_an_error_reply() {
     use std::io::{BufRead, BufReader, Write};
     let env = Env::new();

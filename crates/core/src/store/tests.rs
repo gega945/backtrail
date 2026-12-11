@@ -281,6 +281,15 @@ fn wipe_clears_data_keeps_schema_meta_and_current_run() {
         .unwrap();
     assert_eq!(runs, 1);
     assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM paths_fts WHERE paths_fts MATCH ?1",
+            ["\"/d/a\""],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
         crate::db::schema_version(&conn).unwrap(),
         crate::db::SCHEMA_VERSION
     );

@@ -45,6 +45,10 @@ fn newer_schema_is_refused() {
         .unwrap();
     drop(conn);
     assert!(matches!(
+        open_readonly(&path),
+        Err(DbError::NewerSchema { found: 999, .. })
+    ));
+    assert!(matches!(
         open_rw(&path),
         Err(DbError::NewerSchema { found: 999, .. })
     ));
@@ -70,6 +74,7 @@ fn readonly_connection_cannot_write_but_sees_writer_data() {
         .query_row("SELECT count(*) FROM system_events", [], |x| x.get(0))
         .unwrap();
     assert_eq!(n, 1);
+    assert!(r.is_readonly("main").unwrap());
     assert!(r
         .execute("INSERT INTO system_events(ts, kind) VALUES (2, 'x')", [])
         .is_err());

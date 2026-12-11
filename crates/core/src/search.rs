@@ -79,7 +79,11 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
             format!("\"{}\"", needle.replace('"', "\"\"")),
         )
     } else {
-        ("paths p", "instr(p.path, ?2) > 0", needle.to_owned())
+        (
+            "paths p",
+            "instr(backtrail_lower(p.path), ?2) > 0",
+            needle.to_lowercase(),
+        )
     };
     // Include earlier departures so a recreated file does not hide its predecessor.
     let sql = format!(
@@ -98,11 +102,21 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
         SELECT id FROM file_events WHERE old_path_id=p.id AND op IN ('move','trash')
       ) JOIN paths target ON target.id=e.path_id LEFT JOIN paths old ON old.id=e.old_path_id
       WHERE {condition}
-      ORDER BY instr(lower(p.name), lower(?1))=0, e.ts DESC, e.id DESC LIMIT ?3"
+      ORDER BY instr(backtrail_lower(p.name), ?1)=0, e.ts DESC, e.id DESC LIMIT ?3"
     );
+    conn.create_scalar_function(
+        "backtrail_lower",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+    )?;
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&sql)?;
-    let seeds = statement.query_map(params![needle, parameter, RESULT_LIMIT as i64 * 3], entry)?;
+    let seeds = statement.query_map(
+        params![needle.to_lowercase(), parameter, RESULT_LIMIT as i64 * 3],
+        entry,
+    )?;
     group_hits(&tx, seeds, RESULT_LIMIT + 1)
 }
 
@@ -279,6 +293,35 @@ fn walk(conn: &Connection, seed: &Entry, forward: bool) -> rusqlite::Result<(Vec
 mod tests {
     use super::*;
     use crate::events::{Event, FileEvent, FileOp};
+
+    #[test]
+    fn short_unicode_search_is_case_insensitive_and_prefers_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_rw(&dir.path().join("test.db")).unwrap();
+        let event = |ts, path: &str| {
+            Event::File(FileEvent {
+                ts,
+                op: FileOp::Create,
+                path: path.into(),
+                old_path: None,
+                is_dir: false,
+                count: None,
+            })
+        };
+        crate::store::write_batch(
+            &db,
+            &[
+                event(1, "/watch/Ёжик.txt"),
+                event(2, "/watch/Ёжик/other.txt"),
+            ],
+        )
+        .unwrap();
+        for term in ["ёж", "ЁЖИК"] {
+            let hits = find(&db, term).unwrap();
+            assert_eq!(hits.len(), 2);
+            assert_eq!(hits[0].path, Path::new("/watch/Ёжик.txt"));
+        }
+    }
 
     #[test]
     fn removal_log_uses_original_path_and_paginates_equal_timestamps() {

@@ -83,7 +83,14 @@ pub fn send(socket: &Path, req: &Request) -> Result<Response, ClientError> {
         Err(e) => return Err(ClientError::Io(e)),
     };
     let timeout = Some(Duration::from_secs(10));
-    stream.set_read_timeout(timeout).map_err(ClientError::Io)?;
+    let read_timeout = if matches!(req, Request::Wipe) {
+        Some(Duration::from_secs(135))
+    } else {
+        timeout
+    };
+    stream
+        .set_read_timeout(read_timeout)
+        .map_err(ClientError::Io)?;
     stream.set_write_timeout(timeout).map_err(ClientError::Io)?;
     let mut line = serde_json::to_string(req).map_err(|e| ClientError::BadReply(e.to_string()))?;
     line.push('\n');

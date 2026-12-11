@@ -258,7 +258,7 @@ pub fn history_floor(conn: &Connection) -> rusqlite::Result<i64> {
     .map(|value| value.unwrap_or(0))
 }
 
-pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {
+pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<i64> {
     let tx = conn.unchecked_transaction()?;
     for table in [
         "file_events",
@@ -276,13 +276,13 @@ pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {
         "DELETE FROM daemon_runs WHERE id != ?1",
         params![keep_run_id],
     )?;
+    let floor = crate::db::now_ms();
     tx.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('history_floor', ?1)",
-        [crate::db::now_ms()],
+        [floor],
     )?;
     tx.commit()?;
-    conn.execute_batch("INSERT INTO paths_fts(paths_fts) VALUES('rebuild'); VACUUM;")?;
-    Ok(())
+    Ok(floor)
 }
 
 pub fn count_since(conn: &Connection, since_ms: i64) -> rusqlite::Result<u64> {

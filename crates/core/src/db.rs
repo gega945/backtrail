@@ -56,7 +56,7 @@ pub fn open_rw(path: &Path) -> Result<Connection, DbError> {
         crate::fsutil::create_private_dir(dir)?;
     }
     let conn = Connection::open(path)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     apply_pragmas(&conn)?;
     migrate(&conn)?;
     for suffix in ["-wal", "-shm"] {
@@ -68,15 +68,24 @@ pub fn open_rw(path: &Path) -> Result<Connection, DbError> {
 }
 
 pub fn open_readonly(path: &Path) -> Result<Option<Connection>, DbError> {
-    if !path.exists() {
-        return Ok(None);
+    match fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     }
     let conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "query_only", "ON")?;
+    let found = schema_version(&conn)?;
+    if found > SCHEMA_VERSION {
+        return Err(DbError::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
     Ok(Some(conn))
 }
 

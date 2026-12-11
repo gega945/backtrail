@@ -9,10 +9,15 @@ fn quote_exec(path: &Path) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
-            '"' | '`' | '$' | '\\' => {
-                out.push('\\');
+            '"' | '`' | '$' => {
+                // The desktop-entry string parser runs before Exec parsing.
+                out.push_str("\\\\");
                 out.push(c);
             }
+            '\\' => out.push_str("\\\\\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
             '%' => out.push_str("%%"),
             _ => out.push(c),
         }
@@ -22,9 +27,15 @@ fn quote_exec(path: &Path) -> String {
 }
 
 pub fn desktop_entry(exe: &Path) -> String {
+    let command = quote_exec(exe);
+    // GLib checks the first token before expanding %% in executable paths.
+    let prefix = if exe.to_string_lossy().contains('%') {
+        "/usr/bin/env -- "
+    } else {
+        ""
+    };
     format!(
-        "[Desktop Entry]\nType=Application\nName={APP_NAME} service\nComment=Personal activity journal (background service)\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        quote_exec(exe)
+        "[Desktop Entry]\nType=Application\nName={APP_NAME} service\nComment=Personal activity journal (background service)\nExec={prefix}{command}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
     )
 }
 
@@ -66,7 +77,11 @@ mod tests {
 
     #[test]
     fn exec_quoting_escapes_specials() {
-        assert_eq!(quote_exec(Path::new("/a/b$c")), "\"/a/b\\$c\"");
+        assert_eq!(quote_exec(Path::new("/a/b$c")), r#""/a/b\\$c""#);
+        assert_eq!(quote_exec(Path::new(r"/a/b\c")), r#""/a/b\\\\c""#);
+        assert_eq!(quote_exec(Path::new("/a/b\nc")), r#""/a/b\nc""#);
         assert_eq!(quote_exec(Path::new("/a/100%")), "\"/a/100%%\"");
+        assert!(desktop_entry(Path::new("/a/100%/backtraild"))
+            .contains("Exec=/usr/bin/env -- \"/a/100%%/backtraild\"\n"));
     }
 }

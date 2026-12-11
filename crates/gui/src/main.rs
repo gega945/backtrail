@@ -224,6 +224,23 @@ impl Backtrail {
                     ))
                     .on_hover_text(folder.note.as_deref().unwrap_or_default());
                 }
+                if status.db_size_warning {
+                    ui.label(format!(
+                        "{} {:.1} MiB",
+                        t(
+                            "Журнал превысил порог размера:",
+                            "The journal exceeded its size warning threshold:"
+                        ),
+                        status.db_size_bytes as f64 / 1_048_576.0,
+                    ));
+                }
+                if let Some(error) = &status.last_error {
+                    ui.label(t(
+                        "Служба сообщила об ошибке",
+                        "The service reported an error",
+                    ))
+                    .on_hover_text(error);
+                }
             }
             Some(Ok(None)) => {
                 ui.label(t("Служба не запущена", "The service is not running"));
@@ -496,7 +513,7 @@ impl eframe::App for Backtrail {
                         columns[0].label(labels.too_many);
                     }
                     let mut clicked = None;
-                    let height = columns[0].text_style_height(&egui::TextStyle::Body) + 6.0;
+                    let height = columns[0].spacing().interact_size.y;
                     egui::ScrollArea::vertical().id_salt("hits").show_rows(
                         &mut columns[0],
                         height,
@@ -517,6 +534,7 @@ impl eframe::App for Backtrail {
                                     self.selected == Some(index),
                                     caption.as_ref(),
                                 )
+                                .min_size(egui::vec2(0.0, height))
                                 .truncate();
                                 if ui
                                     .add_enabled(!self.busy, button)

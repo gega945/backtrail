@@ -27,3 +27,10 @@ All notable changes are listed here. Format based on Keep a Changelog.
 - Crash recovery: heartbeat every 60 s, unfinished runs closed at next start with a `gap` record.
 - UI strings module with `ru` and `en`.
 - GPL-3.0-or-later license, CI workflow (fmt, clippy, test).
+
+### Fixed
+- History wipe now discards pending file events before resuming collection.
+- File monitoring respects home-relative and symlinked folder exclusions and keeps repeated deletions of the same path.
+- Short file searches are case-insensitive for Russian names; filename matches rank above folder-only matches.
+- The journal opens read-only in the window, which now also shows service errors and size warnings.
+- Autostart handles special characters in the service executable path.

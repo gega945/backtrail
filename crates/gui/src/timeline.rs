@@ -94,11 +94,14 @@ impl Timeline {
                 ui.label(t("Дата", "Date"));
                 let input = ui.add(
                     egui::TextEdit::singleline(&mut self.date_input)
+                        .return_key(None)
                         .desired_width(95.0)
                         .char_limit(10),
                 );
-                let enter =
-                    input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let enter = input.has_focus()
+                    && ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    });
                 if ui.button(t("Применить", "Apply")).clicked() || enter {
                     match Date::parse(self.date_input.trim(), DATE_FORMAT) {
                         Ok(date) => {
@@ -159,12 +162,14 @@ impl Timeline {
                 let folder = ui.add_enabled(
                     self.kind != Kind::Windows,
                     egui::TextEdit::singleline(&mut self.folder)
+                        .return_key(None)
                         .hint_text(t("Путь папки", "Folder path"))
                         .desired_width(150.0),
                 );
                 let app = ui.add_enabled(
                     matches!(self.kind, Kind::All | Kind::Windows),
                     egui::TextEdit::singleline(&mut self.app)
+                        .return_key(None)
                         .hint_text(t("Программа", "Application"))
                         .desired_width(125.0),
                 );
@@ -174,8 +179,10 @@ impl Timeline {
                 } else if app.changed() && !self.app.trim().is_empty() {
                     self.folder.clear();
                 }
-                refresh |= (folder.lost_focus() || app.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                refresh |= (folder.has_focus() || app.has_focus())
+                    && ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    });
                 refresh |= ui.button(t("Обновить", "Refresh")).clicked();
             });
             if self.duration.is_some() {

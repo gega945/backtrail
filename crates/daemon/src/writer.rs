@@ -12,7 +12,7 @@ const MAX_BUFFERED: usize = 200_000;
 
 pub enum Msg {
     Event(Event),
-    Wipe(SyncSender<Result<(), String>>),
+    Wipe(SyncSender<Result<i64, String>>),
     Stop,
 }
 
@@ -78,14 +78,21 @@ pub fn run(
                 }
             }
             Ok(Msg::Wipe(reply)) => {
-                buf.clear();
-                flush_deadline = None;
                 let res = store::wipe(&conn, run_id).map_err(|e| e.to_string());
                 if let Err(e) = &res {
                     tracing::error!("wipe failed: {e}");
                     set_error(&last_error, format!("wipe failed: {e}"));
                 } else {
+                    buf.clear();
+                    flush_deadline = None;
                     tracing::info!("history wiped");
+                    if let Err(e) = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
+                        tracing::warn!("history wiped, but database compaction failed: {e}");
+                        set_error(
+                            &last_error,
+                            format!("history wiped, but database compaction failed: {e}"),
+                        );
+                    }
                 }
                 let _ = reply.send(res);
             }

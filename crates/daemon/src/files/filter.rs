@@ -18,6 +18,20 @@ impl Filter {
         for mask in &cfg.watch.temp_masks {
             globs.add(Glob::new(mask)?);
         }
+        let mut excluded = Vec::new();
+        for folder in cfg.exclusions.folders.iter().chain(private) {
+            let path = if folder.is_absolute() {
+                folder.clone()
+            } else {
+                home.join(folder)
+            };
+            if let Ok(canonical) = path.canonicalize() {
+                if canonical != path {
+                    excluded.push(canonical);
+                }
+            }
+            excluded.push(path);
+        }
         Ok(Self {
             home,
             ignored: cfg.watch.ignored_dirs.clone(),
@@ -27,13 +41,7 @@ impl Filter {
                 .iter()
                 .map(PathBuf::from)
                 .collect(),
-            excluded: cfg
-                .exclusions
-                .folders
-                .iter()
-                .chain(private)
-                .cloned()
-                .collect(),
+            excluded,
             temporary: globs.build()?,
         })
     }
@@ -115,5 +123,21 @@ mod tests {
             assert!(f.allowed(Path::new(p), true));
         }
         assert!(!f.allowed(Path::new("/sample/Docs/foo.tmp"), false));
+    }
+
+    #[test]
+    fn excludes_home_relative_paths_and_symlink_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let actual = home.join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        std::os::unix::fs::symlink(&actual, home.join("alias")).unwrap();
+        let mut cfg = Config::default();
+        cfg.exclusions.folders.push("alias".into());
+        cfg.exclusions.folders.push("not-created".into());
+        let filter = Filter::new(&cfg, home.into(), &[]).unwrap();
+        assert!(filter.excluded(&actual.join("private.txt")));
+        assert!(filter.excluded(&home.join("not-created/private.txt")));
+        assert!(!filter.excluded(&home.join("neighbor/private.txt")));
     }
 }
