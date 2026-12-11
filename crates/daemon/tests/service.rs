@@ -85,6 +85,223 @@ fn count(db_file: &Path, sql: &str) -> i64 {
 }
 
 #[test]
+fn a_modification_is_visible_while_the_service_is_running() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("document");
+    fs::write(&file, "old").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root);
+    cfg.features.set(Feature::Files, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    let start = Instant::now();
+    fs::write(file, "updated").unwrap();
+    let stored = loop {
+        if count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='modify'",
+        ) == 1
+        {
+            break true;
+        }
+        if start.elapsed() >= Duration::from_secs(6) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    eprintln!("modification visible after {:?}", start.elapsed());
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    assert!(
+        stored,
+        "modification should be stored without stopping or reloading"
+    );
+}
+
+#[test]
+fn a_removed_root_returns_when_the_configured_path_reappears() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    fs::create_dir(&root).unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root.clone());
+    cfg.features.set(Feature::Files, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    let wait_for = |active: bool| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while env.status().folders[0].active != active {
+            assert!(
+                Instant::now() < until,
+                "folder did not become active={active}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for(true);
+    fs::rename(&root, env.root.join("elsewhere")).unwrap();
+    wait_for(false);
+    fs::write(env.root.join("elsewhere/private"), "outside").unwrap();
+    fs::create_dir(&root).unwrap();
+    wait_for(true);
+    fs::write(root.join("tracked"), "example").unwrap();
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    let db = env.paths.db_file();
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM paths WHERE name='private'"),
+        0
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM paths WHERE name='tracked'"),
+        1
+    );
+    assert!(count(&db, "SELECT count(*) FROM system_events WHERE kind='gap'") >= 1);
+}
+
+#[test]
+fn bulk_copy_does_not_hide_individual_moves_or_drop_events() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    let source = env.root.join("source");
+    fs::create_dir_all(root.join("renamed")).unwrap();
+    fs::create_dir(&source).unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root.clone());
+    cfg.features.set(Feature::Files, true);
+    cfg.features.set(Feature::MoveDetection, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    for i in 0..10_000 {
+        fs::write(source.join(format!("file-{i}")), b"example").unwrap();
+    }
+    let mut child = env.start();
+    let started = Instant::now();
+    for i in 0..10_000 {
+        let name = format!("file-{i}");
+        fs::copy(source.join(&name), root.join(name)).unwrap();
+    }
+    eprintln!("copy of 10,000 files: {:?}", started.elapsed());
+    for i in 0..1_000 {
+        let name = format!("file-{i}");
+        fs::rename(root.join(&name), root.join("renamed").join(name)).unwrap();
+    }
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    let db = env.paths.db_file();
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM system_events WHERE kind='gap'"),
+        0
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM file_events WHERE op='move'"),
+        1_000
+    );
+    assert_eq!(
+        count(&db, "SELECT sum(count) FROM file_events WHERE op='bulk'"),
+        10_000
+    );
+}
+
+#[test]
+fn journals_moves_directory_changes_and_atomic_saves() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    fs::create_dir_all(root.join("before/sub")).unwrap();
+    fs::write(root.join("document"), "old").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root.clone());
+    cfg.features.set(Feature::Files, true);
+    cfg.features.set(Feature::MoveDetection, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    fs::write(root.join("after/sub/new"), "hello").unwrap();
+    fs::write(root.join("draft.tmp"), "new").unwrap();
+    fs::rename(root.join("draft.tmp"), root.join("document")).unwrap();
+    fs::rename(root.join("after"), env.root.join("outside")).unwrap();
+    fs::write(env.root.join("outside/sub/hidden"), "outside").unwrap();
+    fs::rename(env.root.join("outside"), root.join("back")).unwrap();
+    fs::remove_file(root.join("document")).unwrap();
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    let db = env.paths.db_file();
+    let events = |condition: &str| {
+        count(&db, &format!("SELECT count(*) FROM file_events e JOIN paths p ON p.id=e.path_id WHERE {condition}"))
+    };
+    assert_eq!(events("op='move' AND name='after'"), 1);
+    assert_eq!(events("op='create' AND path LIKE '%/after/sub/new'"), 1);
+    assert_eq!(events("op='move_out' AND name='after'"), 1);
+    assert_eq!(events("op='move_in' AND name='back'"), 1);
+    assert_eq!(events("op='modify' AND name='document'"), 1);
+    assert_eq!(events("op='delete' AND name='document'"), 1);
+    assert_eq!(events("name IN ('draft.tmp', 'hidden')"), 0);
+}
+
+#[test]
+fn journals_trash_and_purge_only_for_selected_folders() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    let trash = env.root.join("data/Trash");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(trash.join("files")).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    fs::write(root.join("picked"), "test").unwrap();
+    fs::write(root.join("restored"), "test").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root.clone());
+    cfg.features.set(Feature::Files, true);
+    cfg.features.set(Feature::MoveDetection, true);
+    cfg.features.set(Feature::DeletionLog, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    fs::write(
+        trash.join("info/picked.trashinfo"),
+        format!("[Trash Info]\nPath={}\n", root.join("picked").display()),
+    )
+    .unwrap();
+    fs::rename(root.join("picked"), trash.join("files/picked")).unwrap();
+    fs::write(
+        trash.join("info/unrelated.trashinfo"),
+        format!("[Trash Info]\nPath={}/unrelated\n", env.root.display()),
+    )
+    .unwrap();
+    fs::write(trash.join("files/unrelated"), "test").unwrap();
+    fs::remove_file(trash.join("files/picked")).unwrap();
+    fs::write(
+        trash.join("info/restored.trashinfo"),
+        format!("[Trash Info]\nPath={}\n", root.join("restored").display()),
+    )
+    .unwrap();
+    fs::rename(root.join("restored"), trash.join("files/restored")).unwrap();
+    fs::rename(trash.join("files/restored"), root.join("restored")).unwrap();
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    let db = env.paths.db_file();
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM file_events WHERE op='trash'"),
+        2
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM file_events WHERE op='move_out'"),
+        0
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM file_events e JOIN paths p ON p.id=e.path_id WHERE op='delete' AND p.path LIKE '%/watch/picked'"), 1);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM paths WHERE name='unrelated'"),
+        0
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM trash_map"), 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM file_events e JOIN paths p ON p.id=e.path_id WHERE op='move' AND p.path LIKE '%/watch/restored'"), 1);
+}
+
+#[test]
 fn starts_answers_status_and_stops_cleanly_on_shutdown_command() {
     let env = Env::new();
     let mut child = env.start();

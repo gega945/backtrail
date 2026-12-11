@@ -15,3 +15,6 @@ All licenses must be compatible with GPL-3.0-or-later.
 | `tracing-appender` | daemon | Log file output | MIT |
 | `libc` | core | Local-midnight calculation (`localtime_r`, `mktime`) and later `ioprio_set`; each `unsafe` block carries a SAFETY comment | MIT OR Apache-2.0 |
 | `tempfile` (dev only) | core, daemon | Temporary directories in tests | MIT OR Apache-2.0 |
+| `inotify` | daemon | Read Linux filesystem notifications with move cookies and overflow markers | ISC |
+| `globset` | daemon | Match temporary-file masks without requiring UTF-8 filenames | Unlicense OR MIT |
+| `rustix` | daemon | Block on inotify and shutdown together; read the effective user ID | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |

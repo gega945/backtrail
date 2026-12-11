@@ -5,6 +5,10 @@ All notable changes are listed here. Format based on Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- Local file journal for selected folders, including move pairing, directory
+  renames, temporary-file filters, and bulk activity summaries.
+- Trash, purge, and restore events when they can be attributed to selected
+  folders or to a previously recorded trash entry.
 - Block 1: project skeleton and service core.
 - Cargo workspace with `core`, `daemon` (`backtraild`) and `gui` (`backtrail`) crates.
 - Configuration: `config.toml` with all features off by default, atomic save, 0600 permissions.

@@ -119,9 +119,58 @@ pub fn write_batch(conn: &Connection, events: &[Event]) -> rusqlite::Result<()> 
         match ev {
             Event::File(f) => insert_file(&tx, f)?,
             Event::System(s) => insert_system(&tx, s)?,
+            Event::Trashed(f) => {
+                insert_file(&tx, f)?;
+                if let (Some(original), Some((dir, name))) = (&f.old_path, trash_key(&f.path)) {
+                    let id = intern_path(&tx, original)?;
+                    tx.execute("INSERT INTO trash_map(ts, trash_dir, trash_name, orig_path_id) VALUES (?1, ?2, ?3, ?4)", params![f.ts, dir, name, id])?;
+                }
+            }
+            Event::TrashRestored(f) => {
+                if let Some((dir, name)) = f.old_path.as_deref().and_then(trash_key) {
+                    let removed = tx.execute(
+                        "DELETE FROM trash_map WHERE trash_dir = ?1 AND trash_name = ?2",
+                        params![dir, name],
+                    )?;
+                    if removed != 0 {
+                        insert_file(&tx, f)?;
+                    } else {
+                        insert_file(
+                            &tx,
+                            &FileEvent {
+                                op: crate::events::FileOp::MoveIn,
+                                old_path: None,
+                                ..f.clone()
+                            },
+                        )?;
+                    }
+                }
+            }
+            Event::TrashPurged { entry, ts, is_dir } => {
+                if let Some((dir, name)) = trash_key(entry) {
+                    tx.execute(
+                        "INSERT INTO file_events(ts, op, path_id, is_dir)
+                         SELECT ?1, 'delete', orig_path_id, ?2 FROM trash_map
+                         WHERE trash_dir = ?3 AND trash_name = ?4 ORDER BY ts DESC, id DESC LIMIT 1",
+                        params![ts, is_dir, dir, name],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM trash_map WHERE trash_dir = ?1 AND trash_name = ?2",
+                        params![dir, name],
+                    )?;
+                }
+            }
         }
     }
     tx.commit()
+}
+
+fn trash_key(path: &std::path::Path) -> Option<(&[u8], &[u8])> {
+    use std::os::unix::ffi::OsStrExt;
+    Some((
+        path.parent()?.as_os_str().as_bytes(),
+        path.file_name()?.as_bytes(),
+    ))
 }
 
 pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {

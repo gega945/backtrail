@@ -15,7 +15,7 @@ use backtrail_core::timeutil::local_midnight_ms;
 use backtrail_core::{consts, db, store};
 
 use crate::writer::{self, LastError, Msg};
-use crate::{autostart, sysinfo};
+use crate::{autostart, files::Collector, sysinfo};
 
 pub struct Service {
     paths: Paths,
@@ -23,6 +23,7 @@ pub struct Service {
     session: SessionKind,
     started: Instant,
     config: Mutex<Config>,
+    files: Mutex<Option<Collector>>,
     tx: SyncSender<Msg>,
     last_error: LastError,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
@@ -42,6 +43,14 @@ fn load_config(paths: &Paths, session: SessionKind) -> Result<Config, String> {
 
 impl Service {
     fn apply_config(&self, cfg: &Config) {
+        let mut files = self.files.lock().unwrap();
+        drop(files.take());
+        if cfg.features.contains(Feature::Files) {
+            match Collector::start(cfg, &self.paths, self.tx.clone(), self.last_error.clone()) {
+                Ok(collector) => *files = Some(collector),
+                Err(error) => self.set_error(error),
+            }
+        }
         let want = cfg.features.contains(Feature::Autostart);
         if let Err(e) = autostart::set_autostart(&self.paths.autostart_file(), &self.exe, want) {
             tracing::error!("autostart update failed: {e}");
@@ -86,13 +95,32 @@ impl Service {
             .flatten()
             .and_then(|c| store::count_since(&c, local_midnight_ms(now_ms())).ok())
             .unwrap_or(0);
+        let folders = self
+            .files
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Collector::status)
+            .unwrap_or_default();
+        let watching = folders.iter().any(|folder| folder.active);
         let collectors = Feature::ALL
             .into_iter()
             .filter(|f| cfg.features.contains(*f))
-            .map(|f| CollectorState {
-                name: f.key().to_string(),
-                active: false,
-                note: Some("collector not implemented yet".into()),
+            .map(|f| {
+                let active = match f {
+                    Feature::Files | Feature::MoveDetection | Feature::DeletionLog => watching,
+                    Feature::Autostart => self.paths.autostart_file().is_file(),
+                    _ => false,
+                };
+                CollectorState {
+                    name: f.key().to_string(),
+                    active,
+                    note: if active {
+                        None
+                    } else {
+                        Some("inactive".into())
+                    },
+                }
             })
             .collect();
         Response::Status(Status {
@@ -100,6 +128,7 @@ impl Service {
             uptime_secs: self.started.elapsed().as_secs(),
             rss_kb: sysinfo::rss_kb(),
             collectors,
+            folders,
             db_size_bytes: db_size,
             db_size_warning: db_size > cfg.db.size_warn_mb.saturating_mul(1024 * 1024),
             events_today,
@@ -231,6 +260,7 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
         session,
         started: Instant::now(),
         config: Mutex::new(config.clone()),
+        files: Mutex::new(None),
         tx: tx.clone(),
         last_error,
         shutdown: Arc::clone(&shutdown),
@@ -249,6 +279,7 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
     }
 
     tracing::info!("shutting down");
+    drop(svc.files.lock().unwrap().take());
     let _ = tx.send(Msg::Stop);
     let _ = writer_thread.join();
     let _ = std::fs::remove_file(paths.socket_file());

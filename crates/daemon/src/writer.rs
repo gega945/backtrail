@@ -53,9 +53,21 @@ pub fn run(
         match rx.recv_timeout(timeout) {
             Ok(Msg::Event(e)) => {
                 buf.push(e);
-                if flush_deadline.is_none() {
-                    flush_deadline = Some(Instant::now() + settings.batch);
-                }
+                let event_ts = match buf.last().unwrap() {
+                    Event::File(event) | Event::Trashed(event) | Event::TrashRestored(event) => {
+                        event.ts
+                    }
+                    Event::System(event) => event.ts,
+                    Event::TrashPurged { ts, .. } => *ts,
+                };
+                let remaining_ms = 5_000_i64
+                    .saturating_sub(now_ms().saturating_sub(event_ts))
+                    .clamp(0, 5_000);
+                let due = Instant::now()
+                    + settings
+                        .batch
+                        .min(Duration::from_millis(remaining_ms as u64));
+                flush_deadline = Some(flush_deadline.map_or(due, |existing| existing.min(due)));
                 if buf.len() >= settings.batch_max_events {
                     flush(&conn, &mut buf, &last_error);
                     flush_deadline = None;

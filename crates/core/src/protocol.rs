@@ -21,12 +21,21 @@ pub struct CollectorState {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderState {
+    pub path: String,
+    pub active: bool,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Status {
     pub version: String,
     pub uptime_secs: u64,
     pub rss_kb: u64,
     pub collectors: Vec<CollectorState>,
+    #[serde(default)]
+    pub folders: Vec<FolderState>,
     pub db_size_bytes: u64,
     pub db_size_warning: bool,
     pub events_today: u64,

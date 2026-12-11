@@ -82,6 +82,13 @@ pub struct SystemEvent {
 pub enum Event {
     File(FileEvent),
     System(SystemEvent),
+    Trashed(FileEvent),
+    TrashRestored(FileEvent),
+    TrashPurged {
+        entry: std::path::PathBuf,
+        ts: i64,
+        is_dir: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,10 +112,44 @@ pub fn encode_path(path: &Path) -> EncodedPath {
     EncodedPath { text, name, raw }
 }
 
+/// Apply directory renames in journal order, matching whole path components.
+pub fn follow_directory_moves<'a>(
+    path: &Path,
+    moves: impl IntoIterator<Item = (&'a Path, &'a Path)>,
+) -> std::path::PathBuf {
+    let mut current = path.to_owned();
+    for (source, target) in moves {
+        if let Ok(suffix) = current.strip_prefix(source) {
+            current = if suffix.as_os_str().is_empty() {
+                target.to_owned()
+            } else {
+                target.join(suffix)
+            };
+        }
+    }
+    current
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn directory_moves_follow_components_in_order() {
+        let moves = [
+            (Path::new("/a"), Path::new("/b")),
+            (Path::new("/b/sub"), Path::new("/c")),
+        ];
+        assert_eq!(
+            follow_directory_moves(Path::new("/a/sub/file"), moves),
+            Path::new("/c/file")
+        );
+        assert_eq!(
+            follow_directory_moves(Path::new("/abc/file"), moves),
+            Path::new("/abc/file")
+        );
+    }
 
     #[test]
     fn utf8_path_has_no_raw_bytes() {

@@ -29,8 +29,25 @@ Estimate for the full service: 9.7 MB + 2.9 MB for D-Bus = about 12.6 MB, which 
 about 7 MB of the 20 MB budget for inotify and X11 collectors. `zbus` stays.
 This estimate is re-checked in blocks 2 and 3 with the real collectors running.
 
+## Block 2: file journal
+
+Release service with file events, move pairing and trash enabled: 12,824 KiB
+RSS with one empty test folder; latest executable size 2,826,744 bytes.
+The release integration test copied 10,000 seven-byte files in 0.44 seconds
+on the local test filesystem. The journal reported 10,000 creations in its
+summary, no gap, and 1,000 additional individual moves. A synthetic move from
+the project filesystem to a temporary home trash on another filesystem was
+recorded once as `trash`. Copy time includes the
+filesystem work and is not a measurement of responsiveness during the copy.
+A single edit became visible in the database after 5.05 seconds with default
+settings, measured by checking every 50 milliseconds.
+An isolated mount test verified the per-volume trash layout with relative paths,
+reported an unavailable folder after unmount, and resumed recording after
+remount and reload. This exercised the real Linux notification mechanism with
+synthetic trash entries; the graphical file manager on a removable drive was
+not part of the test.
+
 ## Not measured yet
 
-Everything that depends on collectors or the window: file events under load,
-10 000 file copy, window start time, search and timeline speed.
-They are measured in blocks 2-4.
+Desktop responsiveness under load, combined memory usage with window
+collectors enabled, window start time, search and timeline speed.
