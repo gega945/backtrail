@@ -1,5 +1,6 @@
 mod monitor;
 mod text;
+mod timeline;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -10,6 +11,7 @@ use backtrail_core::i18n::Lang;
 use backtrail_core::paths::Paths;
 use backtrail_core::protocol::Status;
 use backtrail_core::search::{self, History, Hit, RESULT_LIMIT};
+use backtrail_core::timeline::{self as journal, Range, Snapshot};
 use eframe::egui;
 use time::{macros::format_description, OffsetDateTime, UtcOffset};
 
@@ -18,6 +20,7 @@ enum Query {
     History(i64),
     Start { folder: String, term: String },
     Stop(String),
+    Timeline(Range),
 }
 
 struct Update {
@@ -44,6 +47,7 @@ enum Answer {
     NoDatabase,
     Found(Vec<Hit>),
     History(Option<History>),
+    Timeline(Box<Snapshot>),
     Error(String),
 }
 
@@ -53,6 +57,9 @@ fn query(path: &Path, query: Query) -> Answer {
             Query::Find(term) if term.trim().is_empty() => search::recent(&conn).map(Answer::Found),
             Query::Find(term) => search::find(&conn, &term).map(Answer::Found),
             Query::History(id) => search::history(&conn, id).map(Answer::History),
+            Query::Timeline(range) => journal::load(&conn, range, db::now_ms())
+                .map(Box::new)
+                .map(Answer::Timeline),
             _ => unreachable!("service actions are handled in perform"),
         }
         .unwrap_or_else(|e| Answer::Error(e.to_string())),
@@ -77,6 +84,8 @@ struct Backtrail {
     folder: String,
     recent: bool,
     offset: UtcOffset,
+    timeline_open: bool,
+    timeline: timeline::Timeline,
     requests: Sender<Query>,
     answers: Receiver<Update>,
 }
@@ -111,6 +120,8 @@ impl Backtrail {
             folder: String::new(),
             recent: true,
             offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
+            timeline_open: false,
+            timeline: timeline::Timeline::new(),
             requests,
             answers,
         };
@@ -161,6 +172,10 @@ impl Backtrail {
             Answer::History(history) => {
                 self.missing = history.is_none();
                 self.history = history;
+            }
+            Answer::Timeline(snapshot) => {
+                self.no_db = false;
+                self.timeline.snapshot = Some(*snapshot);
             }
             Answer::NoDatabase => {
                 self.no_db = true;
@@ -336,6 +351,50 @@ impl eframe::App for Backtrail {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let labels = text::labels(self.lang);
         egui::CentralPanel::default().show_inside(ui, |ui| {
+            let t = |ru, en| text::local(self.lang, ru, en);
+            let tab = ui
+                .add_enabled_ui(!self.busy, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(!self.timeline_open, labels.search)
+                            .clicked()
+                        {
+                            Some(false)
+                        } else if ui
+                            .selectable_label(self.timeline_open, t("Таймлайн", "Timeline"))
+                            .clicked()
+                        {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    })
+                    .inner
+                })
+                .inner;
+            if let Some(open) = tab.filter(|&open| open != self.timeline_open) {
+                self.timeline_open = open;
+                if open {
+                    let range = self.timeline.begin();
+                    self.request(Query::Timeline(range));
+                } else {
+                    self.find();
+                }
+            }
+            ui.separator();
+            if self.timeline_open {
+                if let Some(range) = self.timeline.show(ui, self.lang, self.busy) {
+                    self.request(Query::Timeline(range));
+                }
+                if self.busy {
+                    ui.spinner();
+                } else if self.no_db {
+                    ui.label(labels.no_db);
+                } else if let Some(error) = &self.error {
+                    ui.label(labels.error).on_hover_text(error);
+                }
+                return;
+            }
             self.show_monitor(ui);
             ui.separator();
             ui.heading(labels.search);

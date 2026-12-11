@@ -62,6 +62,7 @@ pub fn operation(lang: Lang, op: &str, renamed: bool) -> &str {
         "move_out" | "moved_from" => t("Уход из отслеживаемой папки", "Left a monitored folder"),
         "delete" => t("Удаление", "Deleted"),
         "trash" => t("Перенос в корзину", "Moved to trash"),
+        "bulk" => t("Массовая операция", "Bulk activity"),
         _ => op,
     }
 }

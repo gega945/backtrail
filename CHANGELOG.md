@@ -5,6 +5,7 @@ All notable changes are listed here. Format based on Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- Timeline with file and window tracks, date navigation, zoom, filters, and event details.
 - First desktop window: file search by name or path and history across file and
   parent directory moves, with Russian and English labels.
 - Opt-in X11 window activity, idle time, and application lifecycle journal.

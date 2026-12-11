@@ -1,3 +1,16 @@
+/// Convert a validated calendar date into the start of that local day.
+pub fn calendar_midnight_ms(year: i32, month: u8, day: u8) -> Option<i64> {
+    // SAFETY: tm can be zero-initialized and the pointer stays valid for mktime.
+    let mut date: libc::tm = unsafe { std::mem::zeroed() };
+    date.tm_year = year.checked_sub(1900)?;
+    date.tm_mon = i32::from(month) - 1;
+    date.tm_mday = i32::from(day);
+    date.tm_isdst = -1;
+    // SAFETY: mktime reads and updates the initialized tm above.
+    let seconds = unsafe { libc::mktime(&mut date) };
+    (seconds != -1 && date.tm_mday == i32::from(day)).then(|| seconds.saturating_mul(1000))
+}
+
 pub fn local_midnight_ms(now_ms: i64) -> i64 {
     let secs = now_ms.div_euclid(1000) as libc::time_t;
     // SAFETY: `tm` is plain old data, so a zeroed value is valid; `localtime_r` and

@@ -9,4 +9,5 @@ pub mod paths;
 pub mod protocol;
 pub mod search;
 pub mod store;
+pub mod timeline;
 pub mod timeutil;
