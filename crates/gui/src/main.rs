@@ -1,3 +1,4 @@
+mod monitor;
 mod text;
 
 use std::path::Path;
@@ -7,6 +8,7 @@ use backtrail_core::config::Config;
 use backtrail_core::db;
 use backtrail_core::i18n::Lang;
 use backtrail_core::paths::Paths;
+use backtrail_core::protocol::Status;
 use backtrail_core::search::{self, History, Hit, RESULT_LIMIT};
 use eframe::egui;
 use time::{macros::format_description, OffsetDateTime, UtcOffset};
@@ -14,6 +16,28 @@ use time::{macros::format_description, OffsetDateTime, UtcOffset};
 enum Query {
     Find(String),
     History(i64),
+    Start { folder: String, term: String },
+    Stop(String),
+}
+
+struct Update {
+    answer: Answer,
+    service: Option<Result<Option<Status>, String>>,
+    action_error: Option<String>,
+}
+
+fn perform(paths: &Paths, request: Query) -> Update {
+    let (request, action_error) = match request {
+        Query::Start { folder, term } => (Query::Find(term), monitor::start(paths, &folder).err()),
+        Query::Stop(term) => (Query::Find(term), monitor::stop(paths).err()),
+        other => (other, None),
+    };
+    let service = matches!(request, Query::Find(_)).then(|| monitor::status(paths));
+    Update {
+        answer: query(&paths.db_file(), request),
+        service,
+        action_error,
+    }
 }
 
 enum Answer {
@@ -26,8 +50,10 @@ enum Answer {
 fn query(path: &Path, query: Query) -> Answer {
     match db::open_readonly(path) {
         Ok(Some(conn)) => match query {
+            Query::Find(term) if term.trim().is_empty() => search::recent(&conn).map(Answer::Found),
             Query::Find(term) => search::find(&conn, &term).map(Answer::Found),
             Query::History(id) => search::history(&conn, id).map(Answer::History),
+            _ => unreachable!("service actions are handled in perform"),
         }
         .unwrap_or_else(|e| Answer::Error(e.to_string())),
         Ok(None) => Answer::NoDatabase,
@@ -46,9 +72,13 @@ struct Backtrail {
     no_db: bool,
     busy: bool,
     error: Option<String>,
+    service: Option<Result<Option<Status>, String>>,
+    action_error: Option<String>,
+    folder: String,
+    recent: bool,
     offset: UtcOffset,
     requests: Sender<Query>,
-    answers: Receiver<Answer>,
+    answers: Receiver<Update>,
 }
 
 impl Backtrail {
@@ -58,9 +88,8 @@ impl Backtrail {
         std::thread::Builder::new()
             .name("journal-search".into())
             .spawn(move || {
-                let path = paths.db_file();
                 while let Ok(request) = pending.recv() {
-                    if reply.send(query(&path, request)).is_err() {
+                    if reply.send(perform(&paths, request)).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -77,6 +106,10 @@ impl Backtrail {
             no_db: false,
             busy: false,
             error: None,
+            service: None,
+            action_error: None,
+            folder: String::new(),
+            recent: true,
             offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
             requests,
             answers,
@@ -94,19 +127,29 @@ impl Backtrail {
     }
 
     fn find(&mut self) {
+        self.refresh(Query::Find(self.term.clone()));
+    }
+
+    fn refresh(&mut self, request: Query) {
+        self.action_error = None;
+        self.recent = self.term.trim().is_empty();
         self.hits.clear();
         self.selected = None;
         self.history = None;
         self.missing = false;
-        self.request(Query::Find(self.term.clone()));
+        self.request(request);
     }
 
     fn receive(&mut self) {
-        let Ok(answer) = self.answers.try_recv() else {
+        let Ok(update) = self.answers.try_recv() else {
             return;
         };
         self.busy = false;
-        match answer {
+        if let Some(service) = update.service {
+            self.service = Some(service);
+            self.action_error = update.action_error;
+        }
+        match update.answer {
             Answer::Found(hits) => {
                 self.no_db = false;
                 self.empty = hits.is_empty() && !self.term.trim().is_empty();
@@ -125,6 +168,85 @@ impl Backtrail {
             }
             Answer::Error(error) => self.error = Some(error),
         }
+    }
+
+    fn show_monitor(&mut self, ui: &mut egui::Ui) {
+        use text::local;
+        let lang = self.lang;
+        let t = |ru, en| local(lang, ru, en);
+        match &self.service {
+            Some(Ok(Some(status))) => {
+                if status.folders.iter().any(|folder| folder.active) {
+                    ui.label(t("Запись файлов включена", "File monitoring is on"));
+                } else {
+                    ui.label(t(
+                        "Служба запущена, но нет активных папок",
+                        "The service is running, but no folders are active",
+                    ));
+                }
+                for folder in &status.folders {
+                    ui.label(format!(
+                        "{}  {}",
+                        if folder.active { "✓" } else { "—" },
+                        folder.path
+                    ))
+                    .on_hover_text(folder.note.as_deref().unwrap_or_default());
+                }
+            }
+            Some(Ok(None)) => {
+                ui.label(t("Служба не запущена", "The service is not running"));
+            }
+            Some(Err(error)) => {
+                ui.label(t(
+                    "Не удалось проверить службу",
+                    "Could not check the service",
+                ))
+                .on_hover_text(error);
+            }
+            None => {}
+        }
+        let running = matches!(self.service, Some(Ok(Some(_))));
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled(
+                !self.busy,
+                egui::TextEdit::singleline(&mut self.folder)
+                    .hint_text(t("Полный путь к папке", "Absolute folder path"))
+                    .desired_width(270.0),
+            );
+            if ui
+                .add_enabled(
+                    !self.busy && !self.folder.trim().is_empty(),
+                    egui::Button::new(t("Наблюдать за папкой", "Monitor folder")),
+                )
+                .clicked()
+            {
+                self.refresh(Query::Start {
+                    folder: self.folder.trim().to_owned(),
+                    term: self.term.clone(),
+                });
+            }
+            if running
+                && ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new(t("Остановить службу", "Stop service")),
+                    )
+                    .clicked()
+            {
+                self.refresh(Query::Stop(self.term.clone()));
+            }
+        });
+        if let Some(error) = &self.action_error {
+            ui.label(t(
+                "Не удалось выполнить действие",
+                "Could not complete the action",
+            ))
+            .on_hover_text(error);
+        }
+        ui.label(t(
+            "Служба продолжает запись после закрытия окна. События могут появиться через несколько секунд.",
+            "The service keeps recording after the window closes. Events may take a few seconds to appear.",
+        ));
     }
 
     fn select(&mut self, index: usize) {
@@ -214,6 +336,8 @@ impl eframe::App for Backtrail {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let labels = text::labels(self.lang);
         egui::CentralPanel::default().show_inside(ui, |ui| {
+            self.show_monitor(ui);
+            ui.separator();
             ui.heading(labels.search);
             let submit = ui
                 .horizontal(|ui| {
@@ -238,7 +362,7 @@ impl eframe::App for Backtrail {
                     let click = ui
                         .add_enabled(
                             !self.busy,
-                            egui::Button::new(if self.no_db && self.term.trim().is_empty() {
+                            egui::Button::new(if self.term.trim().is_empty() {
                                 labels.retry
                             } else {
                                 labels.find
@@ -264,12 +388,22 @@ impl eframe::App for Backtrail {
                     labels.loading
                 } else if self.empty {
                     labels.empty
+                } else if self.recent {
+                    text::local(
+                        self.lang,
+                        "Недавних файловых событий пока нет.",
+                        "There are no recent file events yet.",
+                    )
                 } else {
                     labels.intro
                 });
             } else {
                 ui.columns(2, |columns| {
-                    columns[0].heading(labels.results);
+                    columns[0].heading(if self.recent {
+                        text::local(self.lang, "Недавние события", "Recent events")
+                    } else {
+                        labels.results
+                    });
                     if self.hits.len() > RESULT_LIMIT {
                         columns[0].label(labels.too_many);
                     }

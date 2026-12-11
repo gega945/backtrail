@@ -41,6 +41,20 @@ fn decode(text: String, raw: Vec<u8>) -> PathBuf {
     }
 }
 
+pub fn recent(conn: &Connection) -> rusqlite::Result<Vec<Hit>> {
+    conn.prepare(
+        "SELECT p.path,p.raw,e.id FROM file_events e JOIN paths p ON p.id=e.path_id
+                  WHERE e.op<>'bulk' ORDER BY e.ts DESC,e.id DESC LIMIT 30",
+    )?
+    .query_map([], |row| {
+        Ok(Hit {
+            path: decode(row.get(0)?, row.get(1)?),
+            event_id: row.get(2)?,
+        })
+    })?
+    .collect()
+}
+
 pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
     let needle = needle.trim();
     if needle.is_empty() {
