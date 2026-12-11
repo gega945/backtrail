@@ -391,8 +391,8 @@ impl eframe::App for Backtrail {
                 } else if self.recent {
                     text::local(
                         self.lang,
-                        "Недавних файловых событий пока нет.",
-                        "There are no recent file events yet.",
+                        "Недавних файлов в журнале пока нет.",
+                        "There are no recent files in the journal yet.",
                     )
                 } else {
                     labels.intro
@@ -400,7 +400,7 @@ impl eframe::App for Backtrail {
             } else {
                 ui.columns(2, |columns| {
                     columns[0].heading(if self.recent {
-                        text::local(self.lang, "Недавние события", "Recent events")
+                        text::local(self.lang, "Недавние файлы", "Recent files")
                     } else {
                         labels.results
                     });
@@ -415,10 +415,19 @@ impl eframe::App for Backtrail {
                         self.hits.len().min(RESULT_LIMIT),
                         |ui, range| {
                             for index in range {
-                                let path = self.hits[index].path.to_string_lossy();
+                                let hit = &self.hits[index];
+                                let path = hit.path.to_string_lossy();
+                                let caption = match hit.last_operation.as_str() {
+                                    "delete" | "trash" | "move_out" | "moved_from" => format!(
+                                        "{} · {path}",
+                                        text::operation(self.lang, &hit.last_operation, false),
+                                    )
+                                    .into(),
+                                    _ => path.clone(),
+                                };
                                 let button = egui::Button::selectable(
                                     self.selected == Some(index),
-                                    path.as_ref(),
+                                    caption.as_ref(),
                                 )
                                 .truncate();
                                 if ui

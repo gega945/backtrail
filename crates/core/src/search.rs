@@ -1,5 +1,6 @@
 //! Read-only queries for the file search screen.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -10,11 +11,13 @@ use crate::events::encode_path;
 
 pub const RESULT_LIMIT: usize = 200;
 const HISTORY_LIMIT: usize = 500;
+const RECENT_LIMIT: usize = 30;
 
 #[derive(Debug)]
 pub struct Hit {
     pub path: PathBuf,
     pub event_id: i64,
+    pub last_operation: String,
 }
 
 #[derive(Debug)]
@@ -25,6 +28,7 @@ pub struct Entry {
     pub path: PathBuf,
     pub old_path: Option<PathBuf>,
     pub is_dir: bool,
+    inherited: bool,
 }
 
 #[derive(Debug)]
@@ -42,17 +46,13 @@ fn decode(text: String, raw: Vec<u8>) -> PathBuf {
 }
 
 pub fn recent(conn: &Connection) -> rusqlite::Result<Vec<Hit>> {
-    conn.prepare(
-        "SELECT p.path,p.raw,e.id FROM file_events e JOIN paths p ON p.id=e.path_id
-                  WHERE e.op<>'bulk' ORDER BY e.ts DESC,e.id DESC LIMIT 30",
-    )?
-    .query_map([], |row| {
-        Ok(Hit {
-            path: decode(row.get(0)?, row.get(1)?),
-            event_id: row.get(2)?,
-        })
-    })?
-    .collect()
+    let tx = conn.unchecked_transaction()?;
+    let mut statement = tx.prepare(&format!(
+        "{ENTRY_SELECT}
+        WHERE e.op<>'bulk' ORDER BY e.ts DESC,e.id DESC LIMIT 600"
+    ))?;
+    let seeds = statement.query_map([], entry)?;
+    group_hits(&tx, seeds, RECENT_LIMIT)
 }
 
 pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
@@ -69,26 +69,29 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
     } else {
         ("paths p", "instr(p.path, ?2) > 0", needle.to_owned())
     };
-    // Index lookups on both sides also find paths mentioned only as move sources.
+    // Include earlier departures so a recreated file does not hide its predecessor.
     let sql = format!(
-        "SELECT p.path, p.raw, e.id FROM {source}
-      JOIN file_events e ON e.id=(
+        "SELECT e.id,e.ts,e.op,target.path,target.raw,old.path,old.raw,e.is_dir FROM {source}
+      JOIN file_events e ON e.id IN (
         SELECT id FROM (
-          SELECT id, ts FROM file_events WHERE path_id=p.id AND op<>'bulk'
-          UNION ALL
-          SELECT id, ts FROM file_events WHERE old_path_id=p.id
-        ) ORDER BY ts DESC, id DESC LIMIT 1
-      ) WHERE {condition}
+          SELECT id FROM (
+            SELECT id, ts FROM file_events WHERE path_id=p.id AND op<>'bulk'
+            UNION ALL
+            SELECT id, ts FROM file_events WHERE old_path_id=p.id
+          ) ORDER BY ts DESC, id DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT id FROM file_events WHERE path_id=p.id AND op IN ('delete','move_out','moved_from')
+        UNION ALL
+        SELECT id FROM file_events WHERE old_path_id=p.id AND op IN ('move','trash')
+      ) JOIN paths target ON target.id=e.path_id LEFT JOIN paths old ON old.id=e.old_path_id
+      WHERE {condition}
       ORDER BY instr(lower(p.name), lower(?1))=0, e.ts DESC, e.id DESC LIMIT ?3"
     );
-    conn.prepare(&sql)?
-        .query_map(params![needle, parameter, RESULT_LIMIT as i64 + 1], |row| {
-            Ok(Hit {
-                path: decode(row.get(0)?, row.get(1)?),
-                event_id: row.get(2)?,
-            })
-        })?
-        .collect()
+    let tx = conn.unchecked_transaction()?;
+    let mut statement = tx.prepare(&sql)?;
+    let seeds = statement.query_map(params![needle, parameter, RESULT_LIMIT as i64 * 3], entry)?;
+    group_hits(&tx, seeds, RESULT_LIMIT + 1)
 }
 
 const ENTRY_SELECT: &str = "SELECT e.id,e.ts,e.op,p.path,p.raw,o.path,o.raw,e.is_dir
@@ -105,7 +108,46 @@ fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
             None => None,
         },
         is_dir: row.get(7)?,
+        inherited: false,
     })
+}
+
+fn group_hits(
+    conn: &Connection,
+    seeds: impl Iterator<Item = rusqlite::Result<Entry>>,
+    limit: usize,
+) -> rusqlite::Result<Vec<Hit>> {
+    let mut seen_events = HashSet::new();
+    let mut shown = HashSet::new();
+    let mut hits = Vec::new();
+    for seed in seeds {
+        let seed = seed?;
+        if !seen_events.insert(seed.id) {
+            continue;
+        }
+        let (earlier, _) = walk(conn, &seed, false)?;
+        let (later, _) = walk(conn, &seed, true)?;
+        seen_events.extend(
+            earlier
+                .iter()
+                .chain(&later)
+                .filter(|event| !event.inherited)
+                .map(|event| event.id),
+        );
+        let last = later.last().unwrap_or(&seed);
+        let path = last.last_known_path().to_owned();
+        if shown.insert((last.id, path.clone())) {
+            hits.push(Hit {
+                path,
+                event_id: if last.inherited { seed.id } else { last.id },
+                last_operation: last.op.clone(),
+            });
+        }
+        if hits.len() == limit {
+            break;
+        }
+    }
+    Ok(hits)
 }
 
 fn outgoing(op: &str) -> bool {
@@ -213,6 +255,7 @@ fn walk(conn: &Connection, seed: &Entry, forward: bool) -> rusqlite::Result<(Vec
             next.path = next.path.join(suffix);
             next.old_path = next.old_path.map(|old| old.join(suffix));
             next.is_dir = seed.is_dir;
+            next.inherited = true;
         }
         entries.push(next);
         current = entries.last().unwrap();
@@ -273,5 +316,60 @@ mod tests {
         assert_eq!(history(&db, 5).unwrap().unwrap().entries.len(), 1);
         assert!(!chain.truncated);
         assert_eq!(find(&db, "\" OR *").unwrap().len(), 0);
+        let hits = find(&db, "current.txt").unwrap();
+        assert_eq!(
+            hits.iter().map(|hit| hit.event_id).collect::<Vec<_>>(),
+            [5, 3]
+        );
+    }
+
+    #[test]
+    fn recent_groups_edits_and_renames_but_keeps_recreated_files_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_rw(&dir.path().join("test.db")).unwrap();
+        let event = |ts, op, path: &str, old: Option<&str>| {
+            Event::File(FileEvent {
+                ts,
+                op,
+                path: path.into(),
+                old_path: old.map(PathBuf::from),
+                is_dir: false,
+                count: None,
+            })
+        };
+        crate::store::write_batch(
+            &db,
+            &[
+                event(10, FileOp::Create, "/watch/old.txt", None),
+                event(20, FileOp::Modify, "/watch/old.txt", None),
+                event(30, FileOp::Move, "/watch/new.txt", Some("/watch/old.txt")),
+                event(40, FileOp::Modify, "/watch/new.txt", None),
+            ],
+        )
+        .unwrap();
+        let hits = recent(&db).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, Path::new("/watch/new.txt"));
+        assert_eq!(
+            history(&db, hits[0].event_id)
+                .unwrap()
+                .unwrap()
+                .entries
+                .len(),
+            4
+        );
+        crate::store::write_batch(
+            &db,
+            &[
+                event(50, FileOp::Delete, "/watch/new.txt", None),
+                event(60, FileOp::Create, "/watch/new.txt", None),
+            ],
+        )
+        .unwrap();
+        let hits = recent(&db).unwrap();
+        assert_eq!(
+            hits.iter().map(|hit| hit.event_id).collect::<Vec<_>>(),
+            [6, 5]
+        );
     }
 }
