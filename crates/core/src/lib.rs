@@ -7,5 +7,6 @@ pub mod fsutil;
 pub mod i18n;
 pub mod paths;
 pub mod protocol;
+pub mod search;
 pub mod store;
 pub mod timeutil;

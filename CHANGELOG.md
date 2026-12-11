@@ -5,6 +5,8 @@ All notable changes are listed here. Format based on Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- First desktop window: file search by name or path and history across file and
+  parent directory moves, with Russian and English labels.
 - Opt-in X11 window activity, idle time, and application lifecycle journal.
 - Window title hiding and exclusions by application or title pattern.
 - Opt-in system events from logind and screensavers; lock and sleep pause

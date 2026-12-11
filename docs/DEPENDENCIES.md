@@ -22,3 +22,5 @@ All licenses must be compatible with GPL-3.0-or-later.
 | `regex` | daemon | Apply title exclusions before persisting window data | MIT OR Apache-2.0 |
 | `zbus` | daemon | Listen for logind and screensaver signals | MIT |
 | `futures-lite`, `async-channel` | daemon | Run and cancel D-Bus listeners | Apache-2.0 OR MIT |
+| `eframe` | GUI | Native egui window rendered via OpenGL | MIT OR Apache-2.0 |
+| `time` | GUI | Format journal timestamps | MIT OR Apache-2.0 |
