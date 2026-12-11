@@ -14,6 +14,7 @@ use backtrail_core::protocol::{CollectorState, Request, Response, Status};
 use backtrail_core::timeutil::local_midnight_ms;
 use backtrail_core::{consts, db, store};
 
+use crate::desktop::{system::System, Desktop};
 use crate::writer::{self, LastError, Msg};
 use crate::{autostart, files::Collector, sysinfo};
 
@@ -24,6 +25,9 @@ pub struct Service {
     started: Instant,
     config: Mutex<Config>,
     files: Mutex<Option<Collector>>,
+    desktop: Mutex<Option<Desktop>>,
+    system: Mutex<Option<System>>,
+    history_floor: std::sync::atomic::AtomicI64,
     tx: SyncSender<Msg>,
     last_error: LastError,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
@@ -51,6 +55,7 @@ impl Service {
                 Err(error) => self.set_error(error),
             }
         }
+        self.apply_desktop_config(cfg);
         let want = cfg.features.contains(Feature::Autostart);
         if let Err(e) = autostart::set_autostart(&self.paths.autostart_file(), &self.exe, want) {
             tracing::error!("autostart update failed: {e}");
@@ -60,6 +65,37 @@ impl Service {
             features = cfg.features.iter().count(),
             "configuration applied"
         );
+    }
+
+    fn apply_desktop_config(&self, cfg: &Config) {
+        let mut system = self.system.lock().unwrap();
+        drop(system.take());
+        let mut desktop = self.desktop.lock().unwrap();
+        drop(desktop.take());
+        if self.session == SessionKind::X11
+            && [Feature::ActiveWindow, Feature::Apps, Feature::Idle]
+                .iter()
+                .any(|feature| cfg.features.contains(*feature))
+        {
+            match Desktop::start(cfg, self.tx.clone(), self.last_error.clone()) {
+                Ok(collector) => *desktop = Some(collector),
+                Err(error) => self.set_error(error),
+            }
+        }
+        let record_system = cfg.features.contains(Feature::SystemEvents);
+        if record_system || desktop.as_ref().is_some_and(|d| d.windows || d.idle) {
+            match System::start(
+                desktop.as_ref().and_then(Desktop::wake_socket),
+                self.tx.clone(),
+                self.last_error.clone(),
+                record_system,
+                self.history_floor
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ) {
+                Ok(observer) => *system = Some(observer),
+                Err(_) => self.set_error("cannot start system session listener".into()),
+            }
+        }
     }
 
     fn set_error(&self, text: String) {
@@ -103,13 +139,32 @@ impl Service {
             .map(Collector::status)
             .unwrap_or_default();
         let watching = folders.iter().any(|folder| folder.active);
+        let system_active = self
+            .system
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(System::is_running);
+        let desktop = self.desktop.lock().unwrap();
+        let desktop = desktop.as_ref().filter(|d| d.is_running());
+        let desktop_supported = self.session == SessionKind::X11;
         let collectors = Feature::ALL
             .into_iter()
-            .filter(|f| cfg.features.contains(*f))
+            .filter(|f| {
+                cfg.features.contains(*f)
+                    || (!desktop_supported
+                        && matches!(f, Feature::ActiveWindow | Feature::Apps | Feature::Idle))
+            })
             .map(|f| {
                 let active = match f {
                     Feature::Files | Feature::MoveDetection | Feature::DeletionLog => watching,
                     Feature::Autostart => self.paths.autostart_file().is_file(),
+                    Feature::ActiveWindow | Feature::HideTitles => {
+                        desktop.is_some_and(|d| d.windows)
+                    }
+                    Feature::Apps => desktop.is_some_and(|d| d.apps),
+                    Feature::Idle => desktop.is_some_and(|d| d.idle),
+                    Feature::SystemEvents => system_active,
                     _ => false,
                 };
                 CollectorState {
@@ -117,6 +172,10 @@ impl Service {
                     active,
                     note: if active {
                         None
+                    } else if !desktop_supported
+                        && matches!(f, Feature::ActiveWindow | Feature::Apps | Feature::Idle)
+                    {
+                        Some("requires an X11 session".into())
                     } else {
                         Some("inactive".into())
                     },
@@ -137,6 +196,19 @@ impl Service {
     }
 
     fn wipe(&self) -> Response {
+        let cfg = self.config.lock().unwrap().clone();
+        drop(self.system.lock().unwrap().take());
+        drop(self.desktop.lock().unwrap().take());
+        let response = self.wipe_history();
+        if response == Response::Ok {
+            self.history_floor
+                .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
+        self.apply_desktop_config(&cfg);
+        response
+    }
+
+    fn wipe_history(&self) -> Response {
         let (rtx, rrx) = sync_channel(1);
         if self.tx.send(Msg::Wipe(rtx)).is_err() {
             return Response::Error {
@@ -209,6 +281,7 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
 
     let config = load_config(&paths, session)?;
     let conn = db::open_rw(&paths.db_file()).map_err(|e| e.to_string())?;
+    let history_floor = store::history_floor(&conn).map_err(|e| e.to_string())?;
     let recovery = store::start_run(&conn, now_ms(), consts::VERSION).map_err(|e| e.to_string())?;
     if recovery.closed_runs > 0 {
         tracing::warn!(
@@ -261,6 +334,9 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
         started: Instant::now(),
         config: Mutex::new(config.clone()),
         files: Mutex::new(None),
+        desktop: Mutex::new(None),
+        system: Mutex::new(None),
+        history_floor: std::sync::atomic::AtomicI64::new(history_floor),
         tx: tx.clone(),
         last_error,
         shutdown: Arc::clone(&shutdown),
@@ -280,6 +356,8 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
 
     tracing::info!("shutting down");
     drop(svc.files.lock().unwrap().take());
+    drop(svc.system.lock().unwrap().take());
+    drop(svc.desktop.lock().unwrap().take());
     let _ = tx.send(Msg::Stop);
     let _ = writer_thread.join();
     let _ = std::fs::remove_file(paths.socket_file());

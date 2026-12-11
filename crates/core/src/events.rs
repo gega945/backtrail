@@ -78,10 +78,42 @@ pub struct SystemEvent {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AppIdentity {
+    pub name: String,
+    pub class: String,
+    pub exe: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     File(FileEvent),
     System(SystemEvent),
+    Window {
+        start: i64,
+        end: Option<i64>,
+        app: AppIdentity,
+        title: Option<String>,
+        pid: Option<u32>,
+    },
+    Idle {
+        start: i64,
+        minimum_window_ms: i64,
+    },
+    CloseWindow {
+        start: i64,
+        end: i64,
+        keep: bool,
+    },
+    CloseIdle {
+        start: i64,
+        end: i64,
+    },
+    App {
+        ts: i64,
+        app: AppIdentity,
+        started: bool,
+    },
     Trashed(FileEvent),
     TrashRestored(FileEvent),
     TrashPurged {

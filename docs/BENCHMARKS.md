@@ -47,7 +47,16 @@ remount and reload. This exercised the real Linux notification mechanism with
 synthetic trash entries; the graphical file manager on a removable drive was
 not part of the test.
 
+## Block 3: desktop activity
+
+Linux Mint 21.3, release daemon with all implemented event collectors enabled,
+one test folder, Xvfb with Metacity, and isolated D-Bus. A synthetic window and
+file produced window, application and file entries. The daemon used 14,360 KiB
+RSS and no measurable CPU ticks during a 10-second idle sample; the release
+binary was approximately 4.54 MB. This sample does not measure CPU use during
+sustained desktop activity. Lock and suspend were tested with synthetic signals
+over D-Bus; no physical sleep or desktop lock was triggered.
+
 ## Not measured yet
 
-Desktop responsiveness under load, combined memory usage with window
-collectors enabled, window start time, search and timeline speed.
+Desktop responsiveness under load, window start time, search and timeline speed.

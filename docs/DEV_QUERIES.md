@@ -38,3 +38,15 @@ SELECT CAST(t.trash_dir AS TEXT), CAST(t.trash_name AS TEXT), p.path
 FROM trash_map AS t JOIN paths AS p ON p.id = t.orig_path_id
 ORDER BY t.ts DESC, t.id DESC;
 ```
+
+Window activity and idle intervals (`NULL` end means the interval is still
+open; window titles may be disabled):
+
+```sql
+SELECT w.start_ts, w.end_ts, a.name, w.title
+FROM window_spans AS w JOIN apps AS a ON a.id = w.app_id
+ORDER BY w.start_ts DESC LIMIT 30;
+
+SELECT start_ts, end_ts FROM idle_spans ORDER BY start_ts DESC LIMIT 30;
+SELECT ts, kind FROM system_events ORDER BY ts DESC LIMIT 30;
+```

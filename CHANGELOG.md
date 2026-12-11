@@ -5,6 +5,10 @@ All notable changes are listed here. Format based on Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- Opt-in X11 window activity, idle time, and application lifecycle journal.
+- Window title hiding and exclusions by application or title pattern.
+- Opt-in system events from logind and screensavers; lock and sleep pause
+  window recording even when system event recording is off.
 - Local file journal for selected folders, including move pairing, directory
   renames, temporary-file filters, and bulk activity summaries.
 - Trash, purge, and restore events when they can be attributed to selected

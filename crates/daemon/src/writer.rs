@@ -58,6 +58,10 @@ pub fn run(
                         event.ts
                     }
                     Event::System(event) => event.ts,
+                    Event::Window { start, end, .. } => end.unwrap_or(*start),
+                    Event::Idle { start, .. } => *start,
+                    Event::CloseWindow { end, .. } | Event::CloseIdle { end, .. } => *end,
+                    Event::App { ts, .. } => *ts,
                     Event::TrashPurged { ts, .. } => *ts,
                 };
                 let remaining_ms = 5_000_i64

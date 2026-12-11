@@ -12,9 +12,12 @@ name = "backtraild"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
 backtrail-core = { version = "0.1.0", path = "../core" }
 globset = "0.4.22"
+futures-lite = "2"
 inotify = { version = "0.11.5", default-features = false }
+regex = "1.12"
 rusqlite = "0.44.0"
 rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 serde_json = "1.0.157"
@@ -22,6 +25,9 @@ signal-hook = "0.4.6"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+x11rb = { version = "0.13.2", features = ["sync", "screensaver"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+x11rb = { version = "0.13.2", features = ["xtest"] }

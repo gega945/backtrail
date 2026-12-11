@@ -18,3 +18,7 @@ All licenses must be compatible with GPL-3.0-or-later.
 | `inotify` | daemon | Read Linux filesystem notifications with move cookies and overflow markers | ISC |
 | `globset` | daemon | Match temporary-file masks without requiring UTF-8 filenames | Unlicense OR MIT |
 | `rustix` | daemon | Block on inotify and shutdown together; read the effective user ID | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `x11rb` | daemon | Subscribe to X11 window and idle notifications | MIT OR Apache-2.0 |
+| `regex` | daemon | Apply title exclusions before persisting window data | MIT OR Apache-2.0 |
+| `zbus` | daemon | Listen for logind and screensaver signals | MIT |
+| `futures-lite`, `async-channel` | daemon | Run and cancel D-Bus listeners | Apache-2.0 OR MIT |

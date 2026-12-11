@@ -1,6 +1,6 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::events::{encode_path, Event, FileEvent, SystemEvent};
+use crate::events::{encode_path, AppIdentity, Event, FileEvent, SystemEvent};
 
 pub struct Recovery {
     pub closed_runs: usize,
@@ -24,11 +24,11 @@ pub fn start_run(conn: &Connection, now: i64, version: &str) -> rusqlite::Result
             params![end, id],
         )?;
         tx.execute(
-            "UPDATE window_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+            "UPDATE window_spans SET end_ts = MAX(start_ts, ?1) WHERE end_ts IS NULL",
             params![end],
         )?;
         tx.execute(
-            "UPDATE idle_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+            "UPDATE idle_spans SET end_ts = MAX(start_ts, ?1) WHERE end_ts IS NULL",
             params![end],
         )?;
         tx.execute(
@@ -69,11 +69,11 @@ pub fn finish_run(conn: &Connection, run_id: i64, now: i64) -> rusqlite::Result<
         params![now, run_id],
     )?;
     tx.execute(
-        "UPDATE window_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+        "UPDATE window_spans SET end_ts = MAX(start_ts, ?1) WHERE end_ts IS NULL",
         params![now],
     )?;
     tx.execute(
-        "UPDATE idle_spans SET end_ts = ?1 WHERE end_ts IS NULL",
+        "UPDATE idle_spans SET end_ts = MAX(start_ts, ?1) WHERE end_ts IS NULL",
         params![now],
     )?;
     tx.commit()
@@ -106,11 +106,37 @@ fn insert_file(conn: &Connection, e: &FileEvent) -> rusqlite::Result<()> {
 }
 
 fn insert_system(conn: &Connection, e: &SystemEvent) -> rusqlite::Result<()> {
+    if matches!(
+        e.kind,
+        crate::events::SystemKind::Boot | crate::events::SystemKind::Login
+    ) && e.detail.is_some()
+    {
+        conn.execute(
+            "INSERT INTO system_events(ts, kind, detail)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+                 SELECT 1 FROM system_events WHERE kind=?2 AND detail=?3
+             )",
+            params![e.ts, e.kind.as_str(), e.detail],
+        )?;
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO system_events(ts, kind, detail) VALUES (?1, ?2, ?3)",
         params![e.ts, e.kind.as_str(), e.detail],
     )?;
     Ok(())
+}
+
+fn intern_app(conn: &Connection, app: &AppIdentity) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT OR IGNORE INTO apps(name, wm_class, exe) VALUES (?1, ?2, ?3)",
+        params![app.name, app.class, app.exe],
+    )?;
+    conn.query_row(
+        "SELECT id FROM apps WHERE wm_class=?1 AND exe=?2",
+        params![app.class, app.exe],
+        |row| row.get(0),
+    )
 }
 
 pub fn write_batch(conn: &Connection, events: &[Event]) -> rusqlite::Result<()> {
@@ -119,6 +145,55 @@ pub fn write_batch(conn: &Connection, events: &[Event]) -> rusqlite::Result<()> 
         match ev {
             Event::File(f) => insert_file(&tx, f)?,
             Event::System(s) => insert_system(&tx, s)?,
+            Event::Window {
+                start,
+                end,
+                app,
+                title,
+                pid,
+            } => {
+                let app = intern_app(&tx, app)?;
+                tx.execute("INSERT INTO window_spans(start_ts, end_ts, app_id, title, pid) VALUES (?1,?2,?3,?4,?5)", params![start, end, app, title, pid])?;
+            }
+            Event::Idle {
+                start,
+                minimum_window_ms,
+            } => {
+                // The idle threshold is crossed after the last input. Focus may
+                // already have changed (e.g. a program opened a dialog) since then.
+                tx.execute("DELETE FROM window_spans WHERE end_ts > ?1 AND (start_ts >= ?1 OR ?1 - start_ts < ?2)", params![start, minimum_window_ms])?;
+                tx.execute(
+                    "UPDATE window_spans SET end_ts=?1 WHERE start_ts < ?1 AND end_ts > ?1",
+                    [start],
+                )?;
+                tx.execute(
+                    "INSERT INTO idle_spans(start_ts, end_ts) VALUES (?1,NULL)",
+                    [start],
+                )?;
+            }
+            Event::CloseWindow { start, end, keep } => {
+                if *keep {
+                    tx.execute(
+                        "UPDATE window_spans SET end_ts=?2 WHERE start_ts=?1 AND end_ts IS NULL",
+                        params![start, end],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM window_spans WHERE start_ts=?1 AND end_ts IS NULL",
+                        [start],
+                    )?;
+                }
+            }
+            Event::CloseIdle { start, end } => {
+                tx.execute("UPDATE idle_spans SET end_ts=MAX(start_ts, ?2) WHERE start_ts=?1 AND end_ts IS NULL", params![start, end])?;
+            }
+            Event::App { ts, app, started } => {
+                let app = intern_app(&tx, app)?;
+                tx.execute(
+                    "INSERT INTO app_events(ts, app_id, kind) VALUES (?1,?2,?3)",
+                    params![ts, app, if *started { "start" } else { "stop" }],
+                )?;
+            }
             Event::Trashed(f) => {
                 insert_file(&tx, f)?;
                 if let (Some(original), Some((dir, name))) = (&f.old_path, trash_key(&f.path)) {
@@ -173,6 +248,16 @@ fn trash_key(path: &std::path::Path) -> Option<(&[u8], &[u8])> {
     ))
 }
 
+pub fn history_floor(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT CAST(value AS INTEGER) FROM meta WHERE key='history_floor'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|value| value.unwrap_or(0))
+}
+
 pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     for table in [
@@ -190,6 +275,10 @@ pub fn wipe(conn: &Connection, keep_run_id: i64) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM daemon_runs WHERE id != ?1",
         params![keep_run_id],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('history_floor', ?1)",
+        [crate::db::now_ms()],
     )?;
     tx.commit()?;
     conn.execute_batch("INSERT INTO paths_fts(paths_fts) VALUES('rebuild'); VACUUM;")?;

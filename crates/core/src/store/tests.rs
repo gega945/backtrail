@@ -21,6 +21,46 @@ fn file_ev(ts: i64, op: FileOp, path: &str, old: Option<&str>) -> Event {
 }
 
 #[test]
+fn idle_cuts_off_window_activity_at_last_input() {
+    let (_dir, conn) = db();
+    let app = AppIdentity {
+        name: "Test".into(),
+        class: "Test".into(),
+        exe: String::new(),
+    };
+    let window = |start, end| Event::Window {
+        start,
+        end: Some(end),
+        app: app.clone(),
+        title: None,
+        pid: None,
+    };
+    write_batch(
+        &conn,
+        &[
+            window(1_000, 5_000),
+            window(5_000, 8_000),
+            Event::Idle {
+                start: 4_000,
+                minimum_window_ms: 2_000,
+            },
+            Event::CloseIdle {
+                start: 4_000,
+                end: 10_000,
+            },
+        ],
+    )
+    .unwrap();
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM window_spans", [], |row| row.get(0))
+        .unwrap();
+    let end: i64 = conn
+        .query_row("SELECT end_ts FROM window_spans", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((count, end), (1, 4_000));
+}
+
+#[test]
 fn first_start_creates_open_run_and_no_gap() {
     let (_d, conn) = db();
     let r = start_run(&conn, 1000, "0.1.0").unwrap();
