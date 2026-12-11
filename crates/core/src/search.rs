@@ -12,6 +12,7 @@ use crate::events::encode_path;
 pub const RESULT_LIMIT: usize = 200;
 const HISTORY_LIMIT: usize = 500;
 const RECENT_LIMIT: usize = 30;
+pub const DELETION_PAGE_SIZE: usize = 200;
 
 #[derive(Debug)]
 pub struct Hit {
@@ -43,6 +44,17 @@ fn decode(text: String, raw: Vec<u8>) -> PathBuf {
     } else {
         OsString::from_vec(raw).into()
     }
+}
+
+/// List removal events, including moves to trash. The cursor excludes its own row.
+pub fn deletions(conn: &Connection, before: Option<(i64, i64)>) -> rusqlite::Result<Vec<Entry>> {
+    let (ts, id) = before.unwrap_or((i64::MAX, i64::MAX));
+    conn.prepare(&format!(
+        "{ENTRY_SELECT} WHERE (e.ts,e.id)<(?1,?2) AND e.op IN ('delete','trash')
+         ORDER BY e.ts DESC,e.id DESC LIMIT ?3"
+    ))?
+    .query_map(params![ts, id, DELETION_PAGE_SIZE as i64 + 1], entry)?
+    .collect()
 }
 
 pub fn recent(conn: &Connection) -> rusqlite::Result<Vec<Hit>> {
@@ -267,6 +279,41 @@ fn walk(conn: &Connection, seed: &Entry, forward: bool) -> rusqlite::Result<(Vec
 mod tests {
     use super::*;
     use crate::events::{Event, FileEvent, FileOp};
+
+    #[test]
+    fn removal_log_uses_original_path_and_paginates_equal_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_rw(&dir.path().join("test.db")).unwrap();
+        let original = PathBuf::from("/watch/report.txt");
+        let trash = PathBuf::from("/trash/files/report.txt.2");
+        let event = |op, path, old_path| FileEvent {
+            ts: 10,
+            op,
+            path,
+            old_path,
+            is_dir: false,
+            count: None,
+        };
+        let mut events = vec![Event::Trashed(event(
+            FileOp::Trash,
+            trash,
+            Some(original.clone()),
+        ))];
+        events.push(Event::File(event(FileOp::MoveOut, original.clone(), None)));
+        events.extend(
+            (0..DELETION_PAGE_SIZE)
+                .map(|_| Event::File(event(FileOp::Delete, original.clone(), None))),
+        );
+        crate::store::write_batch(&db, &events).unwrap();
+
+        let rows = deletions(&db, None).unwrap();
+        assert_eq!(rows.len(), DELETION_PAGE_SIZE + 1);
+        let last = &rows[DELETION_PAGE_SIZE - 1];
+        let older = deletions(&db, Some((last.ts, last.id))).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].op, "trash");
+        assert_eq!(older[0].last_known_path(), original);
+    }
 
     #[test]
     fn finds_old_name_and_follows_parent_rename_through_deletion() {

@@ -341,7 +341,7 @@ fn clock(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn local_time(ms: i64) -> Option<OffsetDateTime> {
+pub(crate) fn local_time(ms: i64) -> Option<OffsetDateTime> {
     let time = OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)).ok()?;
     Some(time.to_offset(UtcOffset::local_offset_at(time).unwrap_or(UtcOffset::UTC)))
 }

@@ -1,4 +1,5 @@
 mod monitor;
+mod removed;
 mod text;
 mod timeline;
 
@@ -21,6 +22,7 @@ enum Query {
     Start { folder: String, term: String },
     Stop(String),
     Timeline(Range),
+    Removed(Option<(i64, i64)>),
 }
 
 struct Update {
@@ -48,6 +50,7 @@ enum Answer {
     Found(Vec<Hit>),
     History(Option<History>),
     Timeline(Box<Snapshot>),
+    Removed(Vec<search::Entry>),
     Error(String),
 }
 
@@ -60,12 +63,20 @@ fn query(path: &Path, query: Query) -> Answer {
             Query::Timeline(range) => journal::load(&conn, range, db::now_ms())
                 .map(Box::new)
                 .map(Answer::Timeline),
+            Query::Removed(before) => search::deletions(&conn, before).map(Answer::Removed),
             _ => unreachable!("service actions are handled in perform"),
         }
         .unwrap_or_else(|e| Answer::Error(e.to_string())),
         Ok(None) => Answer::NoDatabase,
         Err(e) => Answer::Error(e.to_string()),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Search,
+    Timeline,
+    Removed,
 }
 
 struct Backtrail {
@@ -84,8 +95,9 @@ struct Backtrail {
     folder: String,
     recent: bool,
     offset: UtcOffset,
-    timeline_open: bool,
+    tab: Tab,
     timeline: timeline::Timeline,
+    removed: removed::Removed,
     requests: Sender<Query>,
     answers: Receiver<Update>,
 }
@@ -120,8 +132,9 @@ impl Backtrail {
             folder: String::new(),
             recent: true,
             offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
-            timeline_open: false,
+            tab: Tab::Search,
             timeline: timeline::Timeline::new(),
+            removed: removed::Removed::default(),
             requests,
             answers,
         };
@@ -176,6 +189,10 @@ impl Backtrail {
             Answer::Timeline(snapshot) => {
                 self.no_db = false;
                 self.timeline.snapshot = Some(*snapshot);
+            }
+            Answer::Removed(rows) => {
+                self.no_db = false;
+                self.removed.rows = rows;
             }
             Answer::NoDatabase => {
                 self.no_db = true;
@@ -355,36 +372,48 @@ impl eframe::App for Backtrail {
             let tab = ui
                 .add_enabled_ui(!self.busy, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(!self.timeline_open, labels.search)
-                            .clicked()
-                        {
-                            Some(false)
-                        } else if ui
-                            .selectable_label(self.timeline_open, t("Таймлайн", "Timeline"))
-                            .clicked()
-                        {
-                            Some(true)
-                        } else {
-                            None
+                        let mut tab = self.tab;
+                        for (option, label) in [
+                            (Tab::Search, labels.search),
+                            (Tab::Timeline, t("Таймлайн", "Timeline")),
+                            (Tab::Removed, t("Удалённые", "Deleted")),
+                        ] {
+                            ui.selectable_value(&mut tab, option, label);
                         }
+                        tab
                     })
                     .inner
                 })
                 .inner;
-            if let Some(open) = tab.filter(|&open| open != self.timeline_open) {
-                self.timeline_open = open;
-                if open {
-                    let range = self.timeline.begin();
-                    self.request(Query::Timeline(range));
-                } else {
-                    self.find();
+            if tab != self.tab {
+                self.tab = tab;
+                match tab {
+                    Tab::Search => self.find(),
+                    Tab::Timeline => {
+                        let range = self.timeline.begin();
+                        self.request(Query::Timeline(range));
+                    }
+                    Tab::Removed => {
+                        self.removed = removed::Removed::default();
+                        self.request(Query::Removed(None));
+                    }
                 }
             }
             ui.separator();
-            if self.timeline_open {
-                if let Some(range) = self.timeline.show(ui, self.lang, self.busy) {
-                    self.request(Query::Timeline(range));
+            if self.tab != Tab::Search {
+                match self.tab {
+                    Tab::Timeline => {
+                        if let Some(range) = self.timeline.show(ui, self.lang, self.busy) {
+                            self.request(Query::Timeline(range));
+                        }
+                    }
+                    Tab::Removed => {
+                        let ready = !self.busy && !self.no_db && self.error.is_none();
+                        if let Some(query) = self.removed.show(ui, self.lang, self.busy, ready) {
+                            self.request(query);
+                        }
+                    }
+                    Tab::Search => unreachable!(),
                 }
                 if self.busy {
                     ui.spinner();
