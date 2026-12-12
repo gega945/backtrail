@@ -57,6 +57,24 @@ binary was approximately 4.54 MB. This sample does not measure CPU use during
 sustained desktop activity. Lock and suspend were tested with synthetic signals
 over D-Bus; no physical sleep or desktop lock was triggered.
 
-## Not measured yet
+## Block 4: search and timeline
 
-Desktop responsiveness under load, window start time, search and timeline speed.
+Run `cargo run --release --locked -p backtrail-core --example benchmark_gui_queries`.
+The example creates a temporary SQLite journal with 100,000 synthetic paths and
+ten days of file activity (1,000,000 events), then runs each query five times.
+This measures query time, excluding window rendering. The database is generated
+immediately before the measurement, so this is not a cold disk-cache benchmark.
+
+| Query | First run | Median | Target |
+|---|---:|---:|---:|
+| Exact filename, one match | 3.54 ms | 2.54 ms | < 100 ms |
+| Partial filename, 100 matches | 60.14 ms | 60.81 ms | < 100 ms |
+| Broad filename term, 100,000 matches | 3.68 s | 3.64 s | < 100 ms |
+| Daily timeline, 100,000 file events | 104.92 ms | 98.39 ms | < 300 ms |
+
+Broad searches still miss the latency target. Desktop responsiveness under
+sustained load has not been measured.
+
+In two fresh-profile trials under Xvfb with software rendering, the release
+window mapped about 102 ms after launch (50 ms polling interval). Mapping is
+not a direct first-frame measurement.

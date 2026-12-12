@@ -87,7 +87,11 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
     };
     // Include earlier departures so a recreated file does not hide its predecessor.
     let sql = format!(
-        "SELECT e.id,e.ts,e.op,target.path,target.raw,old.path,old.raw,e.is_dir FROM {source}
+        "WITH matching_paths AS MATERIALIZED (
+          SELECT p.id, instr(backtrail_lower(p.name), ?1)=0 AS folder_only
+          FROM {source} WHERE {condition}
+        )
+        SELECT e.id,e.ts,e.op,target.path,target.raw,old.path,old.raw,e.is_dir FROM matching_paths p
       JOIN file_events e ON e.id IN (
         SELECT id FROM (
           SELECT id FROM (
@@ -101,8 +105,7 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
         UNION ALL
         SELECT id FROM file_events WHERE old_path_id=p.id AND op IN ('move','trash')
       ) JOIN paths target ON target.id=e.path_id LEFT JOIN paths old ON old.id=e.old_path_id
-      WHERE {condition}
-      ORDER BY instr(backtrail_lower(p.name), ?1)=0, e.ts DESC, e.id DESC LIMIT ?3"
+       ORDER BY p.folder_only, e.ts DESC, e.id DESC LIMIT ?3"
     );
     conn.create_scalar_function(
         "backtrail_lower",
