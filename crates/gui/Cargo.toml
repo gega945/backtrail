@@ -7,6 +7,30 @@ license.workspace = true
 rust-version.workspace = true
 description = "Backtrail window (backtrail)"
 
+[package.metadata.deb]
+name = "backtrail"
+maintainer = "gega945"
+section = "utils"
+priority = "optional"
+depends = "$auto, libegl1, libgl1, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libwayland-client0"
+license-file = ["../../LICENSE", "0"]
+extended-description = "A local, opt-in journal of file activity with search, history, and a daily timeline."
+assets = [
+    ["target/release/backtrail", "usr/bin/", "755"],
+    ["target/release/backtraild", "usr/bin/", "755"],
+    ["../../packaging/backtrail.desktop", "usr/share/applications/backtrail.desktop", "644"],
+    ["../../packaging/backtrail.svg", "usr/share/icons/hicolor/scalable/apps/backtrail.svg", "644"],
+    ["../../README.md", "usr/share/doc/backtrail/README.md", "644"],
+    ["../../README.ru.md", "usr/share/doc/backtrail/README.ru.md", "644"],
+    ["../../CONTRIBUTING.md", "usr/share/doc/backtrail/CONTRIBUTING.md", "644"],
+    ["../../LICENSE", "usr/share/doc/backtrail/LICENSE", "644"],
+    ["../../docs/DB_SCHEMA.md", "usr/share/doc/backtrail/docs/DB_SCHEMA.md", "644"],
+    ["../../docs/DEV_QUERIES.md", "usr/share/doc/backtrail/docs/DEV_QUERIES.md", "644"],
+    ["../../docs/images/file-history.png", "usr/share/doc/backtrail/docs/images/file-history.png", "644"],
+    ["../../packaging/config.example.toml", "usr/share/doc/backtrail/packaging/config.example.toml", "644"],
+    ["../core/migrations/001_init.sql", "usr/share/doc/backtrail/crates/core/migrations/001_init.sql", "644"],
+]
+
 [[bin]]
 name = "backtrail"
 path = "src/main.rs"

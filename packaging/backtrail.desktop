@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Backtrail
+Comment=Local activity journal
+Comment[ru]=Локальный журнал действий
+Exec=backtrail
+Icon=backtrail
+Terminal=false
+Categories=Utility;

@@ -2,9 +2,10 @@
 
 All notable changes are listed here. Format based on Keep a Changelog.
 
-## [Unreleased]
+## [0.1.0]
 
 ### Added
+- Linux x86-64 `.deb` and per-user `.tar.gz` packages, desktop launcher, and installation guides in English and Russian.
 - A first-run wizard for language, monitored folders, and recording options. The starter selection is optional; recording requires confirmation.
 - Settings for language, monitored folders, exclusions, and recording options, with service controls and a confirmation before erasing history.
 - Read-only deletion log showing the original folder, time, and whether an item was deleted or moved to trash.

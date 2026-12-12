@@ -1,0 +1,20 @@
+# Defaults: no collectors, no folders, no autostart.
+# Edit through the wizard or Settings to opt in.
+[features]
+files = false
+move_detection = false
+deletion_log = false
+active_window = false
+autostart = false
+
+[watch]
+folders = []
+# Omitted ignore and temporary-file rules use the built-in defaults.
+
+[exclusions]
+folders = []
+apps = []
+title_regex = []
+
+[db]
+size_warn_mb = 1024
