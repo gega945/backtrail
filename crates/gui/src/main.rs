@@ -1,6 +1,7 @@
 mod monitor;
 mod removed;
 mod settings;
+mod setup;
 mod text;
 mod timeline;
 
@@ -103,12 +104,18 @@ struct Backtrail {
     timeline: timeline::Timeline,
     removed: removed::Removed,
     settings: settings::Settings,
+    setup: Option<setup::Setup>,
     requests: Sender<Query>,
     answers: Receiver<Update>,
 }
 
 impl Backtrail {
-    fn new(paths: Paths, lang: Lang, ctx: egui::Context) -> std::io::Result<Self> {
+    fn new(
+        paths: Paths,
+        lang: Lang,
+        setup: Option<setup::Setup>,
+        ctx: egui::Context,
+    ) -> std::io::Result<Self> {
         let (requests, pending) = mpsc::channel();
         let (reply, answers) = mpsc::channel();
         std::thread::Builder::new()
@@ -140,10 +147,13 @@ impl Backtrail {
             timeline: timeline::Timeline::new(),
             removed: removed::Removed::default(),
             settings: settings::Settings::default(),
+            setup,
             requests,
             answers,
         };
-        app.find();
+        if app.setup.is_none() {
+            app.find();
+        }
         Ok(app)
     }
 
@@ -228,6 +238,14 @@ impl Backtrail {
                     self.timeline.begin();
                     self.removed.rows.clear();
                     self.settings.wiped = true;
+                }
+                if outcome.setup_finished {
+                    self.setup = None;
+                    if self.tab == Tab::Search && self.action_error.is_none() {
+                        self.find();
+                    } else if self.tab == Tab::Search {
+                        self.no_db = true;
+                    }
                 }
             }
             Answer::NoDatabase => {
@@ -420,6 +438,29 @@ impl eframe::App for Backtrail {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(setup) = &mut self.setup {
+            let running = matches!(self.service, Some(Ok(Some(_))));
+            let action = egui::CentralPanel::default()
+                .show_inside(ui, |ui| {
+                    setup.show(
+                        ui,
+                        self.lang,
+                        self.busy,
+                        running,
+                        self.action_error.as_deref(),
+                    )
+                })
+                .inner;
+            if let Some(action) = action {
+                self.action_error = None;
+                if matches!(action, settings::Action::CancelSetup) {
+                    self.setup = None;
+                } else {
+                    self.request(Query::Settings(action));
+                }
+            }
+            return;
+        }
         let labels = text::labels(self.lang);
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let t = |ru, en| text::local(self.lang, ru, en);
@@ -479,7 +520,13 @@ impl eframe::App for Backtrail {
                             self.action_error.as_deref(),
                         ) {
                             self.action_error = None;
-                            self.request(Query::Settings(action));
+                            if matches!(action, settings::Action::OpenSetup) {
+                                if let Some(config) = self.settings.saved_config() {
+                                    self.setup = Some(setup::Setup::new(config.clone(), false));
+                                }
+                            } else {
+                                self.request(Query::Settings(action));
+                            }
                         }
                         return;
                     }
@@ -611,6 +658,9 @@ impl eframe::App for Backtrail {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::from_env().ok_or("HOME is not set")?;
+    let setup = (matches!(paths.config_file().try_exists(), Ok(false))
+        && matches!(paths.db_file().try_exists(), Ok(false)))
+    .then(|| setup::Setup::new(Config::default(), true));
     let lang = Config::load(&paths.config_file())
         .ok()
         .and_then(|cfg| cfg.ui.language.as_deref().and_then(Lang::from_code))
@@ -623,7 +673,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_min_inner_size([600.0, 360.0]),
             ..Default::default()
         },
-        Box::new(move |cc| Ok(Box::new(Backtrail::new(paths, lang, cc.egui_ctx.clone())?))),
+        Box::new(move |cc| {
+            Ok(Box::new(Backtrail::new(
+                paths,
+                lang,
+                setup,
+                cc.egui_ctx.clone(),
+            )?))
+        }),
     )?;
     Ok(())
 }

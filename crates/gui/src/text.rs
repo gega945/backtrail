@@ -1,5 +1,60 @@
 use backtrail_core::i18n::Lang;
 
+pub mod setup {
+    use super::local;
+    use backtrail_core::i18n::Lang;
+
+    pub const LANGUAGE: &str = "Выберите язык / Choose a language";
+    pub const SKIP: &str = "Пропустить / Skip";
+
+    pub fn open(lang: Lang) -> &'static str {
+        local(lang, "Мастер настройки…", "Setup wizard…")
+    }
+
+    pub struct Labels {
+        pub back: &'static str,
+        pub next: &'static str,
+        pub cancel: &'static str,
+        pub skip: &'static str,
+        pub welcome: &'static str,
+        pub local_only: &'static str,
+        pub folders: &'static str,
+        pub folder_help: &'static str,
+        pub invalid_folder: &'static str,
+        pub features: &'static str,
+        pub starter: &'static str,
+        pub ignored: &'static str,
+        pub ignored_help: &'static str,
+        pub finish: &'static str,
+        pub start: &'static str,
+        pub history: &'static str,
+        pub background: &'static str,
+    }
+
+    pub fn labels(lang: Lang) -> Labels {
+        let t = |ru, en| local(lang, ru, en);
+        Labels {
+            back: t("Назад", "Back"),
+            next: t("Далее", "Next"),
+            cancel: t("Отмена", "Cancel"),
+            skip: t("Пропустить", "Skip"),
+            welcome: t("Добро пожаловать в Backtrail", "Welcome to Backtrail"),
+            local_only: t("Backtrail хранит журнал на этом компьютере. В новом профиле запись выключена, пока вы сами её не включите.", "Backtrail keeps its journal on this computer. A new profile records nothing until you explicitly enable it."),
+            folders: t("Выберите папки", "Choose folders"),
+            folder_help: t("Запись файлов охватывает только выбранные папки и учитывает исключения.", "File monitoring covers only the folders you select and respects exclusions."),
+            invalid_folder: t("Укажите полный путь к существующей разрешённой папке.", "Enter an absolute path to an existing allowed folder."),
+            features: t("Что записывать", "What to record"),
+            starter: t("Отметить базовый набор", "Select starter features"),
+            ignored: t("Игнорируемые папки", "Ignored folders"),
+            ignored_help: t("Эти правила остаются в силе внутри выбранных папок. Изменить их можно в настройках.", "These rules still apply inside the selected folders. You can edit them in Settings."),
+            finish: t("Готово", "Finish"),
+            start: t("Запустить службу после сохранения", "Start the service after saving"),
+            history: t("История начинается после включения записи. Более ранние действия не появятся в журнале.", "History begins when recording is enabled. Earlier activity will not appear in the journal."),
+            background: t("Если служба уже запущена, новые настройки применятся сразу. Закрытие окна не останавливает службу.", "If the service is already running, the new settings take effect immediately. Closing the window does not stop the service."),
+        }
+    }
+}
+
 pub fn local(lang: Lang, ru: &'static str, en: &'static str) -> &'static str {
     match lang {
         Lang::Ru => ru,

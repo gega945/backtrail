@@ -16,6 +16,13 @@ pub enum Action {
         original: Box<Config>,
         draft: Box<Config>,
     },
+    FinishSetup {
+        original: Box<Config>,
+        draft: Box<Config>,
+        start: bool,
+    },
+    OpenSetup,
+    CancelSetup,
     Start,
     Stop,
     Status,
@@ -28,6 +35,7 @@ pub struct Outcome {
     pub config: Option<Result<Box<Config>, String>>,
     pub wiped: bool,
     pub wipe_summary: Option<(u64, u64)>,
+    pub setup_finished: bool,
 }
 
 pub fn perform(paths: &Paths, action: Action) -> Update {
@@ -60,6 +68,20 @@ pub fn perform(paths: &Paths, action: Action) -> Update {
                 Err(error) => Some(error),
             }
         }
+        Action::FinishSetup {
+            original,
+            draft,
+            start,
+        } => match save(paths, &original, &draft) {
+            Ok(reload_error) => {
+                outcome.setup_finished = true;
+                outcome.config = Some(Ok(draft));
+                reload_error
+                    .or_else(|| start.then(|| monitor::start_service(paths).err()).flatten())
+            }
+            Err(error) => Some(error),
+        },
+        Action::OpenSetup | Action::CancelSetup => unreachable!("handled by the window"),
         Action::Start => monitor::start_service(paths).err(),
         Action::Stop => monitor::stop(paths).err(),
         Action::Status => None,
@@ -158,7 +180,7 @@ fn feature_name(lang: Lang, feature: Feature) -> &'static str {
     }
 }
 
-fn disable(config: &mut Config, feature: Feature) {
+pub(super) fn disable(config: &mut Config, feature: Feature) {
     // Preserve unrelated X11 preferences when editing on Wayland.
     for dependency in cascade_disable(config, feature, SessionKind::X11) {
         config.features.set(dependency, false);
@@ -180,6 +202,9 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn saved_config(&self) -> Option<&Config> {
+        self.original.as_ref()
+    }
     pub fn preview_wipe(&mut self, summary: (u64, u64)) {
         self.confirm = Some(summary);
     }
@@ -206,6 +231,15 @@ impl Settings {
         let t = |ru, en| local(lang, ru, en);
         let mut action = None;
         ui.heading(t("Настройки", "Settings"));
+        if ui
+            .add_enabled(
+                !busy && self.draft.is_some() && self.draft == self.original,
+                egui::Button::new(crate::text::setup::open(lang)),
+            )
+            .clicked()
+        {
+            action = Some(Action::OpenSetup);
+        }
         ui.horizontal_wrapped(|ui| {
             let running = matches!(status, Some(Ok(Some(_))));
             match status {
@@ -443,34 +477,7 @@ impl Settings {
                     );
                     ui.separator();
                     ui.strong(t("Функции", "Features"));
-                    let session = SessionKind::detect();
-                    for feature in FEATURES {
-                        let reason = can_enable(feature, draft, session).err();
-                        let mut enabled = draft.features.contains(feature);
-                        let checkbox = ui.add_enabled(
-                            reason.is_none(),
-                            egui::Checkbox::new(&mut enabled, feature_name(lang, feature)),
-                        );
-                        if let Some(reason) = reason {
-                            checkbox.on_disabled_hover_text(match reason {
-                                Reason::NeedFeature(dependency) => format!(
-                                    "{} {}",
-                                    t("Сначала включите:", "First enable:"),
-                                    feature_name(lang, dependency)
-                                ),
-                                Reason::NoFolders => {
-                                    t("Сначала добавьте папку.", "Add a folder first.").into()
-                                }
-                                _ => t("Нужна сессия X11.", "Requires an X11 session.").into(),
-                            });
-                        } else if checkbox.changed() {
-                            if enabled {
-                                draft.features.set(feature, true);
-                            } else {
-                                disable(draft, feature);
-                            }
-                        }
-                    }
+                    feature_checkboxes(ui, lang, draft, &FEATURES);
                     ui.horizontal(|ui| {
                         ui.label(t("Порог простоя, секунд", "Idle threshold, seconds"));
                         ui.add(
@@ -485,7 +492,42 @@ impl Settings {
     }
 }
 
-fn path_list(ui: &mut egui::Ui, lang: Lang, entries: &mut Vec<PathBuf>, id: &str) {
+pub(super) fn feature_checkboxes(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    draft: &mut Config,
+    features: &[Feature],
+) {
+    let t = |ru, en| local(lang, ru, en);
+    let session = SessionKind::detect();
+    for &feature in features {
+        let reason = can_enable(feature, draft, session).err();
+        let mut enabled = draft.features.contains(feature);
+        let checkbox = ui.add_enabled(
+            reason.is_none(),
+            egui::Checkbox::new(&mut enabled, feature_name(lang, feature)),
+        );
+        if let Some(reason) = reason {
+            checkbox.on_disabled_hover_text(match reason {
+                Reason::NeedFeature(dependency) => format!(
+                    "{} {}",
+                    t("Сначала включите:", "First enable:"),
+                    feature_name(lang, dependency)
+                ),
+                Reason::NoFolders => t("Сначала добавьте папку.", "Add a folder first.").into(),
+                _ => t("Нужна сессия X11.", "Requires an X11 session.").into(),
+            });
+        } else if checkbox.changed() {
+            if enabled {
+                draft.features.set(feature, true);
+            } else {
+                disable(draft, feature);
+            }
+        }
+    }
+}
+
+pub(super) fn path_list(ui: &mut egui::Ui, lang: Lang, entries: &mut Vec<PathBuf>, id: &str) {
     let mut remove = None;
     ui.push_id(id, |ui| {
         for (index, path) in entries.iter().enumerate() {
@@ -502,7 +544,7 @@ fn path_list(ui: &mut egui::Ui, lang: Lang, entries: &mut Vec<PathBuf>, id: &str
     }
 }
 
-fn add_field(ui: &mut egui::Ui, lang: Lang, value: &mut String) -> bool {
+pub(super) fn add_field(ui: &mut egui::Ui, lang: Lang, value: &mut String) -> bool {
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(value)
