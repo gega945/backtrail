@@ -5,6 +5,7 @@ All notable changes are listed here. Format based on Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- Settings for language, monitored folders, exclusions, and recording options, with service controls and a confirmation before erasing history.
 - Read-only deletion log showing the original folder, time, and whether an item was deleted or moved to trash.
 - Timeline with file and window tracks, date navigation, zoom, filters, and event details.
 - First desktop window: file search by name or path and history across file and

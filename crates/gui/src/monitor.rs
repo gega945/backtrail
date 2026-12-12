@@ -15,7 +15,7 @@ pub fn status(paths: &Paths) -> Result<Option<Status>, String> {
     }
 }
 
-fn control(paths: &Paths, request: Request) -> Result<(), String> {
+pub fn control(paths: &Paths, request: Request) -> Result<(), String> {
     match send(&paths.socket_file(), &request) {
         Ok(Response::Ok) => Ok(()),
         Ok(Response::Error { message }) => Err(message),
@@ -47,17 +47,7 @@ pub fn start(paths: &Paths, input: &str) -> Result<(), String> {
         return Err("Not an eligible folder".into());
     }
     let running = status(paths)?.is_some();
-    let executable = if running {
-        None
-    } else {
-        let sibling = std::env::current_exe()
-            .map_err(|error| error.to_string())?
-            .with_file_name("backtraild");
-        if !sibling.is_file() {
-            return Err("backtraild is missing beside backtrail".into());
-        }
-        Some(sibling)
-    };
+    let executable = if running { None } else { Some(daemon_path()?) };
 
     let file = paths.config_file();
     let mut cfg = Config::load(&file).map_err(|error| error.to_string())?;
@@ -68,10 +58,32 @@ pub fn start(paths: &Paths, input: &str) -> Result<(), String> {
     cfg.features.set(Feature::MoveDetection, true);
     cfg.save(&file).map_err(|error| error.to_string())?;
 
-    let Some(executable) = executable else {
+    if let Some(executable) = executable {
+        launch(paths, &executable)?;
+    } else {
         control(paths, Request::Reload)?;
-        return verify_folder(status(paths)?, &folder);
-    };
+    }
+    verify_folder(status(paths)?, &folder)
+}
+
+fn daemon_path() -> Result<std::path::PathBuf, String> {
+    let sibling = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .with_file_name("backtraild");
+    if !sibling.is_file() {
+        return Err("backtraild is missing beside backtrail".into());
+    }
+    Ok(sibling)
+}
+
+pub fn start_service(paths: &Paths) -> Result<(), String> {
+    if status(paths)?.is_some() {
+        return Ok(());
+    }
+    launch(paths, &daemon_path()?)
+}
+
+fn launch(paths: &Paths, executable: &Path) -> Result<(), String> {
     let mut child = Command::new(executable)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -81,8 +93,8 @@ pub fn start(paths: &Paths, input: &str) -> Result<(), String> {
     let ready = (|| {
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
-            if let Some(status) = status(paths)? {
-                return verify_folder(Some(status), &folder);
+            if status(paths)?.is_some() {
+                return Ok(());
             }
             if child
                 .try_wait()

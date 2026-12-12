@@ -280,6 +280,7 @@ version = "0.1.0"
 dependencies = [
  "backtrail-core",
  "eframe",
+ "regex",
  "time",
 ]
 

@@ -1,5 +1,6 @@
 mod monitor;
 mod removed;
+mod settings;
 mod text;
 mod timeline;
 
@@ -23,6 +24,7 @@ enum Query {
     Stop(String),
     Timeline(Range),
     Removed(Option<(i64, i64)>),
+    Settings(settings::Action),
 }
 
 struct Update {
@@ -33,6 +35,7 @@ struct Update {
 
 fn perform(paths: &Paths, request: Query) -> Update {
     let (request, action_error) = match request {
+        Query::Settings(action) => return settings::perform(paths, action),
         Query::Start { folder, term } => (Query::Find(term), monitor::start(paths, &folder).err()),
         Query::Stop(term) => (Query::Find(term), monitor::stop(paths).err()),
         other => (other, None),
@@ -51,6 +54,7 @@ enum Answer {
     History(Option<History>),
     Timeline(Box<Snapshot>),
     Removed(Vec<search::Entry>),
+    Settings(Option<Result<Box<Config>, String>>, bool),
     Error(String),
 }
 
@@ -77,6 +81,7 @@ enum Tab {
     Search,
     Timeline,
     Removed,
+    Settings,
 }
 
 struct Backtrail {
@@ -98,6 +103,7 @@ struct Backtrail {
     tab: Tab,
     timeline: timeline::Timeline,
     removed: removed::Removed,
+    settings: settings::Settings,
     requests: Sender<Query>,
     answers: Receiver<Update>,
 }
@@ -135,6 +141,7 @@ impl Backtrail {
             tab: Tab::Search,
             timeline: timeline::Timeline::new(),
             removed: removed::Removed::default(),
+            settings: settings::Settings::default(),
             requests,
             answers,
         };
@@ -193,6 +200,26 @@ impl Backtrail {
             Answer::Removed(rows) => {
                 self.no_db = false;
                 self.removed.rows = rows;
+            }
+            Answer::Settings(config, wiped) => {
+                if let Some(config) = config {
+                    if let Ok(config) = &config {
+                        self.lang = config
+                            .ui
+                            .language
+                            .as_deref()
+                            .and_then(Lang::from_code)
+                            .unwrap_or_else(Lang::system);
+                    }
+                    self.settings.load(config);
+                }
+                if wiped {
+                    self.hits.clear();
+                    self.history = None;
+                    self.timeline.snapshot = None;
+                    self.removed.rows.clear();
+                    self.settings.wiped = true;
+                }
             }
             Answer::NoDatabase => {
                 self.no_db = true;
@@ -394,6 +421,7 @@ impl eframe::App for Backtrail {
                             (Tab::Search, labels.search),
                             (Tab::Timeline, t("Таймлайн", "Timeline")),
                             (Tab::Removed, t("Удалённые", "Deleted")),
+                            (Tab::Settings, t("Настройки", "Settings")),
                         ] {
                             ui.selectable_value(&mut tab, option, label);
                         }
@@ -414,6 +442,7 @@ impl eframe::App for Backtrail {
                         self.removed = removed::Removed::default();
                         self.request(Query::Removed(None));
                     }
+                    Tab::Settings => self.request(Query::Settings(settings::Action::Load)),
                 }
             }
             ui.separator();
@@ -429,6 +458,19 @@ impl eframe::App for Backtrail {
                         if let Some(query) = self.removed.show(ui, self.lang, self.busy, ready) {
                             self.request(query);
                         }
+                    }
+                    Tab::Settings => {
+                        if let Some(action) = self.settings.show(
+                            ui,
+                            self.lang,
+                            self.busy,
+                            self.service.as_ref(),
+                            self.action_error.as_deref(),
+                        ) {
+                            self.action_error = None;
+                            self.request(Query::Settings(action));
+                        }
+                        return;
                     }
                     Tab::Search => unreachable!(),
                 }
