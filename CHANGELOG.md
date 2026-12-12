@@ -30,6 +30,11 @@ All notable changes are listed here. Format based on Keep a Changelog.
 - GPL-3.0-or-later license, CI workflow (fmt, clippy, test).
 
 ### Fixed
+- Live reload leaves unaffected collectors running and applies database batching settings without restarting the service.
+- Autostart can be enabled or disabled while the service is stopped; history uses the local offset of each event.
+- The erase confirmation shows the number of saved records and the database size.
+- Files recreated after a move out of a monitored folder start a new history. Exclusions resolve existing symlink prefixes even when the excluded folder does not yet exist.
+- The service no longer changes the session runtime directory permissions.
 - History wipe now discards pending file events before resuming collection.
 - File monitoring respects home-relative and symlinked folder exclusions and keeps repeated deletions of the same path.
 - Short file searches are case-insensitive for Russian names; filename matches rank above folder-only matches.

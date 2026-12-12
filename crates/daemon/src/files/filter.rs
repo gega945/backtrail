@@ -25,10 +25,25 @@ impl Filter {
             } else {
                 home.join(folder)
             };
-            if let Ok(canonical) = path.canonicalize() {
-                if canonical != path {
-                    excluded.push(canonical);
+            let mut normalized = PathBuf::new();
+            for part in path.components() {
+                match part {
+                    Component::ParentDir if normalized != Path::new("/") => {
+                        normalized.pop();
+                    }
+                    Component::ParentDir | Component::CurDir => {}
+                    part => normalized.push(part.as_os_str()),
                 }
+            }
+            // Resolve an existing prefix even if the excluded directory will be created later.
+            for ancestor in path.ancestors() {
+                if let Ok(canonical) = ancestor.canonicalize() {
+                    excluded.push(canonical.join(path.strip_prefix(ancestor).unwrap()));
+                    break;
+                }
+            }
+            if normalized != path {
+                excluded.push(normalized);
             }
             excluded.push(path);
         }
@@ -135,9 +150,17 @@ mod tests {
         let mut cfg = Config::default();
         cfg.exclusions.folders.push("alias".into());
         cfg.exclusions.folders.push("not-created".into());
+        cfg.exclusions.folders.push("alias/future".into());
+        cfg.exclusions.folders.push("missing/../other".into());
+        cfg.exclusions.folders.retain(|p| p != Path::new("alias"));
         let filter = Filter::new(&cfg, home.into(), &[]).unwrap();
-        assert!(filter.excluded(&actual.join("private.txt")));
+        assert!(filter.excluded(&actual.join("future/private.txt")));
+        assert!(!filter.excluded(&actual.join("public.txt")));
+        assert!(filter.excluded(&home.join("other/private.txt")));
         assert!(filter.excluded(&home.join("not-created/private.txt")));
         assert!(!filter.excluded(&home.join("neighbor/private.txt")));
+        cfg.exclusions.folders.push("alias".into());
+        let filter = Filter::new(&cfg, home.into(), &[]).unwrap();
+        assert!(filter.excluded(&actual.join("private.txt")));
     }
 }

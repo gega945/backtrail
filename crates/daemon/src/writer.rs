@@ -2,6 +2,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use backtrail_core::config::Config;
 use backtrail_core::db::now_ms;
 use backtrail_core::events::Event;
 use backtrail_core::store;
@@ -12,6 +13,7 @@ const MAX_BUFFERED: usize = 200_000;
 
 pub enum Msg {
     Event(Event),
+    Configure(WriterSettings),
     Wipe(SyncSender<Result<i64, String>>),
     Stop,
 }
@@ -20,6 +22,16 @@ pub struct WriterSettings {
     pub batch: Duration,
     pub batch_max_events: usize,
     pub heartbeat: Duration,
+}
+
+impl WriterSettings {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            batch: Duration::from_secs(config.tuning.batch_secs.clamp(1, 5)),
+            batch_max_events: config.tuning.batch_max_events.clamp(1, MAX_BUFFERED),
+            heartbeat: Duration::from_secs(backtrail_core::consts::HEARTBEAT_SECS),
+        }
+    }
 }
 
 pub type LastError = Arc<Mutex<Option<String>>>;
@@ -34,7 +46,7 @@ pub fn run(
     conn: Connection,
     run_id: i64,
     rx: Receiver<Msg>,
-    settings: WriterSettings,
+    mut settings: WriterSettings,
     last_error: LastError,
 ) {
     let mut buf: Vec<Event> = Vec::new();
@@ -75,6 +87,16 @@ pub fn run(
                 if buf.len() >= settings.batch_max_events {
                     flush(&conn, &mut buf, &last_error);
                     flush_deadline = None;
+                }
+            }
+            Ok(Msg::Configure(updated)) => {
+                settings = updated;
+                if let Some(due) = &mut flush_deadline {
+                    *due = if buf.len() >= settings.batch_max_events {
+                        Instant::now()
+                    } else {
+                        (*due).min(Instant::now() + settings.batch)
+                    };
                 }
             }
             Ok(Msg::Wipe(reply)) => {

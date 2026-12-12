@@ -228,7 +228,7 @@ fn walk(conn: &Connection, seed: &Entry, forward: bool) -> rusqlite::Result<(Vec
           )
           AND ((?5=0 AND e.op<>'bulk') OR (e.is_dir=1 AND e.op IN ('move','delete','trash','move_out','moved_from','create','move_in','moved_to')))
         ORDER BY e.ts {order}, e.id {order} LIMIT 1");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let mut cursor = (current.ts, current.id);
     while entries.len() < HISTORY_LIMIT {
         if if forward {

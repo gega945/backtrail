@@ -42,7 +42,7 @@ impl Env {
     }
 
     fn start(&self) -> Child {
-        std::fs::create_dir_all(&self.paths.runtime_dir).unwrap();
+        backtrail_core::fsutil::create_private_dir(&self.paths.runtime_dir).unwrap();
         let child = self.spawn();
         self.wait_ready();
         child
@@ -363,6 +363,82 @@ fn second_instance_refuses_to_start() {
     assert!(send(&env.paths.socket_file(), &Request::Status).is_ok());
     send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
     wait_exit(&mut first);
+}
+
+#[test]
+fn recreating_a_file_after_it_moves_out_starts_a_new_lifetime() {
+    let env = Env::new();
+    let folder = env.root.join("watched");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("document.txt");
+    let mut cfg = Config::default();
+    cfg.features.set(Feature::Files, true);
+    cfg.features.set(Feature::MoveDetection, true);
+    cfg.watch.folders.push(folder);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    std::fs::write(&file, "first lifetime").unwrap();
+    std::fs::rename(&file, env.root.join("outside.txt")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while count(
+        &env.paths.db_file(),
+        "SELECT count(*) FROM file_events WHERE op='move_out'",
+    ) == 0
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::write(&file, "second lifetime").unwrap();
+    assert_eq!(
+        send(&env.paths.socket_file(), &Request::Shutdown).unwrap(),
+        Response::Ok
+    );
+    assert!(wait_exit(&mut child).success());
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='create'"
+        ),
+        2
+    );
+}
+
+#[test]
+fn unrelated_reload_preserves_file_coalescing_and_applies_writer_settings() {
+    let env = Env::new();
+    let folder = env.root.join("watched");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("document.txt");
+    std::fs::write(&file, "before monitoring").unwrap();
+    let mut cfg = Config::default();
+    cfg.features.set(Feature::Files, true);
+    cfg.watch.folders.push(folder);
+    cfg.tuning.modify_coalesce_secs = 60;
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+
+    std::fs::write(&file, "first edit").unwrap();
+    cfg.db.size_warn_mb = 0;
+    cfg.tuning.batch_max_events = 1;
+    cfg.save(&env.paths.config_file()).unwrap();
+    assert_eq!(
+        send(&env.paths.socket_file(), &Request::Reload).unwrap(),
+        Response::Ok
+    );
+    assert!(env.status().db_size_warning);
+    std::fs::write(&file, "second edit").unwrap();
+    assert_eq!(
+        send(&env.paths.socket_file(), &Request::Shutdown).unwrap(),
+        Response::Ok
+    );
+    assert!(wait_exit(&mut child).success());
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='modify'"
+        ),
+        1
+    );
 }
 
 #[test]

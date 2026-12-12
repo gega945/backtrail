@@ -299,5 +299,16 @@ pub fn count_since(conn: &Connection, since_ms: i64) -> rusqlite::Result<u64> {
     Ok(total.max(0) as u64)
 }
 
+/// Count visible journal records, including gaps, but not supporting metadata.
+pub fn history_count(conn: &Connection) -> rusqlite::Result<u64> {
+    conn.query_row(
+        "SELECT (SELECT count(*) FROM file_events) + (SELECT count(*) FROM window_spans)
+              + (SELECT count(*) FROM app_events) + (SELECT count(*) FROM idle_spans)
+              + (SELECT count(*) FROM system_events)",
+        [],
+        |row| row.get::<_, i64>(0).map(|count| count as u64),
+    )
+}
+
 #[cfg(test)]
 mod tests;

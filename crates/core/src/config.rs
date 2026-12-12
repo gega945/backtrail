@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -175,22 +174,11 @@ impl Config {
             ))
         })?;
         crate::fsutil::create_private_dir(dir)?;
-        let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = file
-            .write_all(text.as_bytes())
-            .and_then(|_| file.sync_all())
-            .and_then(|_| fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)))
-            .and_then(|_| fs::rename(&tmp, path));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result.map_err(Into::into)
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -211,6 +199,7 @@ pub fn is_forbidden_watch_root(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::features::Feature;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn missing_file_gives_defaults_with_everything_off() {

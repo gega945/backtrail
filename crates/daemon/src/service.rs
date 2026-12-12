@@ -12,11 +12,11 @@ use backtrail_core::features::{normalize, Feature, SessionKind};
 use backtrail_core::paths::Paths;
 use backtrail_core::protocol::{CollectorState, Request, Response, Status};
 use backtrail_core::timeutil::local_midnight_ms;
-use backtrail_core::{consts, db, store};
+use backtrail_core::{autostart, consts, db, store};
 
 use crate::desktop::{system::System, Desktop};
 use crate::writer::{self, LastError, Msg};
-use crate::{autostart, files::Collector, sysinfo};
+use crate::{files::Collector, sysinfo};
 
 pub struct Service {
     paths: Paths,
@@ -46,7 +46,7 @@ fn load_config(paths: &Paths, session: SessionKind) -> Result<Config, String> {
 }
 
 impl Service {
-    fn apply_config(&self, cfg: &Config) {
+    fn apply_files_config(&self, cfg: &Config) {
         let mut files = self.files.lock().unwrap();
         drop(files.take());
         if cfg.features.contains(Feature::Files) {
@@ -55,7 +55,9 @@ impl Service {
                 Err(error) => self.set_error(error),
             }
         }
-        self.apply_desktop_config(cfg);
+    }
+
+    fn apply_autostart(&self, cfg: &Config) {
         let want = cfg.features.contains(Feature::Autostart);
         if let Err(e) = autostart::set_autostart(&self.paths.autostart_file(), &self.exe, want) {
             tracing::error!("autostart update failed: {e}");
@@ -67,19 +69,21 @@ impl Service {
         );
     }
 
-    fn apply_desktop_config(&self, cfg: &Config) {
+    fn apply_desktop_config(&self, cfg: &Config, restart_desktop: bool) {
         let mut system = self.system.lock().unwrap();
         drop(system.take());
         let mut desktop = self.desktop.lock().unwrap();
-        drop(desktop.take());
-        if self.session == SessionKind::X11
-            && [Feature::ActiveWindow, Feature::Apps, Feature::Idle]
-                .iter()
-                .any(|feature| cfg.features.contains(*feature))
-        {
-            match Desktop::start(cfg, self.tx.clone(), self.last_error.clone()) {
-                Ok(collector) => *desktop = Some(collector),
-                Err(error) => self.set_error(error),
+        if restart_desktop {
+            drop(desktop.take());
+            if self.session == SessionKind::X11
+                && [Feature::ActiveWindow, Feature::Apps, Feature::Idle]
+                    .iter()
+                    .any(|feature| cfg.features.contains(*feature))
+            {
+                match Desktop::start(cfg, self.tx.clone(), self.last_error.clone()) {
+                    Ok(collector) => *desktop = Some(collector),
+                    Err(error) => self.set_error(error),
+                }
             }
         }
         let record_system = cfg.features.contains(Feature::SystemEvents);
@@ -107,8 +111,76 @@ impl Service {
     fn reload(&self) -> Response {
         match load_config(&self.paths, self.session) {
             Ok(cfg) => {
-                self.apply_config(&cfg);
-                *self.config.lock().unwrap() = cfg;
+                let mut previous = self.config.lock().unwrap();
+                let changed =
+                    |feature| previous.features.contains(feature) != cfg.features.contains(feature);
+                let before = &previous.tuning;
+                let after = &cfg.tuning;
+                if changed(Feature::Files)
+                    || (cfg.features.contains(Feature::Files)
+                        && (self
+                            .files
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_none_or(|files| !files.is_running())
+                            || changed(Feature::MoveDetection)
+                            || changed(Feature::DeletionLog)
+                            || previous.watch != cfg.watch
+                            || previous.exclusions.folders != cfg.exclusions.folders
+                            || before.modify_coalesce_secs != after.modify_coalesce_secs
+                            || before.storm_window_secs != after.storm_window_secs
+                            || before.storm_threshold != after.storm_threshold))
+                {
+                    self.apply_files_config(&cfg);
+                }
+                let desktop_changed = self.session == SessionKind::X11
+                    && ([
+                        Feature::ActiveWindow,
+                        Feature::HideTitles,
+                        Feature::Apps,
+                        Feature::Idle,
+                    ]
+                    .into_iter()
+                    .any(changed)
+                        || ([Feature::ActiveWindow, Feature::Apps, Feature::Idle]
+                            .into_iter()
+                            .any(|feature| cfg.features.contains(feature))
+                            && (self
+                                .desktop
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_none_or(|desktop| !desktop.is_running())
+                                || previous.exclusions.apps != cfg.exclusions.apps
+                                || previous.exclusions.title_regex != cfg.exclusions.title_regex
+                                || before.idle_threshold_secs != after.idle_threshold_secs
+                                || before.title_coalesce_secs != after.title_coalesce_secs
+                                || before.min_span_secs != after.min_span_secs)));
+                if desktop_changed
+                    || changed(Feature::SystemEvents)
+                    || self
+                        .system
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|system| !system.is_running())
+                {
+                    self.apply_desktop_config(&cfg, desktop_changed);
+                }
+                self.apply_autostart(&cfg);
+                if (before.batch_secs != after.batch_secs
+                    || before.batch_max_events != after.batch_max_events)
+                    && self
+                        .tx
+                        .send(Msg::Configure(writer::WriterSettings::from_config(&cfg)))
+                        .is_err()
+                {
+                    return Response::Error {
+                        message: "writer is not running".into(),
+                    };
+                }
+                *previous = cfg;
                 Response::Ok
             }
             Err(e) => {
@@ -201,7 +273,8 @@ impl Service {
         drop(self.system.lock().unwrap().take());
         drop(self.desktop.lock().unwrap().take());
         let response = self.wipe_history();
-        self.apply_config(&cfg);
+        self.apply_files_config(&cfg);
+        self.apply_desktop_config(&cfg, true);
         response
     }
 
@@ -273,7 +346,25 @@ fn bind_socket(path: &Path) -> std::io::Result<UnixListener> {
 
 pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Result<(), String> {
     backtrail_core::fsutil::create_private_dir(&paths.state_dir).map_err(|e| e.to_string())?;
-    backtrail_core::fsutil::create_private_dir(&paths.runtime_dir).map_err(|e| e.to_string())?;
+    // XDG_RUNTIME_DIR belongs to the session, so never change its permissions.
+    match std::fs::symlink_metadata(&paths.runtime_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            backtrail_core::fsutil::create_private_dir(&paths.runtime_dir)
+                .map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+        Ok(metadata) => {
+            use std::os::unix::fs::MetadataExt;
+            if !metadata.is_dir()
+                || metadata.uid() != rustix::process::geteuid().as_raw()
+                || metadata.mode() & 0o022 != 0
+            {
+                return Err(
+                    "runtime directory must be owned by the user and not writable by others".into(),
+                );
+            }
+        }
+    }
 
     let _lock = match crate::lock::acquire(&paths.lock_file()).map_err(|e| e.to_string())? {
         Some(l) => l,
@@ -316,11 +407,7 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
 
     let (tx, rx) = sync_channel(writer::CHANNEL_CAPACITY);
     let last_error: LastError = Arc::new(Mutex::new(None));
-    let settings = writer::WriterSettings {
-        batch: Duration::from_secs(config.tuning.batch_secs.clamp(1, 5)),
-        batch_max_events: config.tuning.batch_max_events.max(1),
-        heartbeat: Duration::from_secs(consts::HEARTBEAT_SECS),
-    };
+    let settings = writer::WriterSettings::from_config(&config);
     let run_id = recovery.run_id;
     let writer_errors = Arc::clone(&last_error);
     let writer_thread = std::thread::Builder::new()
@@ -342,7 +429,9 @@ pub fn run(paths: Paths, exe: std::path::PathBuf, session: SessionKind) -> Resul
         last_error,
         shutdown: Arc::clone(&shutdown),
     };
-    svc.apply_config(&config);
+    svc.apply_files_config(&config);
+    svc.apply_desktop_config(&config, true);
+    svc.apply_autostart(&config);
     tracing::info!(version = consts::VERSION, "service started");
 
     while !shutdown.load(std::sync::atomic::Ordering::SeqCst) {

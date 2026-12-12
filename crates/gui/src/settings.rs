@@ -5,6 +5,7 @@ use backtrail_core::features::{can_enable, cascade_disable, Feature, Reason, Ses
 use backtrail_core::i18n::Lang;
 use backtrail_core::paths::Paths;
 use backtrail_core::protocol::{Request, Status};
+use backtrail_core::{autostart, db, store};
 use eframe::egui;
 
 use crate::{monitor, text::local, Answer, Update};
@@ -18,15 +19,22 @@ pub enum Action {
     Start,
     Stop,
     Status,
+    PreviewWipe,
     Wipe,
 }
 
+#[derive(Default)]
+pub struct Outcome {
+    pub config: Option<Result<Box<Config>, String>>,
+    pub wiped: bool,
+    pub wipe_summary: Option<(u64, u64)>,
+}
+
 pub fn perform(paths: &Paths, action: Action) -> Update {
-    let mut config = None;
-    let mut wiped = false;
+    let mut outcome = Outcome::default();
     let error = match action {
         Action::Load => {
-            config = Some(
+            outcome.config = Some(
                 Config::load(&paths.config_file())
                     .map(Box::new)
                     .map_err(|e| e.to_string()),
@@ -46,7 +54,7 @@ pub fn perform(paths: &Paths, action: Action) -> Update {
             }
             match save(paths, &original, &draft) {
                 Ok(reload_error) => {
-                    config = Some(Ok(draft));
+                    outcome.config = Some(Ok(draft));
                     reload_error
                 }
                 Err(error) => Some(error),
@@ -55,19 +63,35 @@ pub fn perform(paths: &Paths, action: Action) -> Update {
         Action::Start => monitor::start_service(paths).err(),
         Action::Stop => monitor::stop(paths).err(),
         Action::Status => None,
+        Action::PreviewWipe => match wipe_summary(paths) {
+            Ok(summary) => {
+                outcome.wipe_summary = Some(summary);
+                None
+            }
+            Err(error) => Some(error),
+        },
         Action::Wipe => match monitor::control(paths, Request::Wipe) {
             Ok(()) => {
-                wiped = true;
+                outcome.wiped = true;
                 None
             }
             Err(error) => Some(error),
         },
     };
     Update {
-        answer: Answer::Settings(config, wiped),
+        answer: Answer::Settings(outcome),
         service: Some(monitor::status(paths)),
         action_error: error,
     }
+}
+
+fn wipe_summary(paths: &Paths) -> Result<(u64, u64), String> {
+    let status = monitor::status(paths)?.ok_or("Service is not running")?;
+    let conn = db::open_readonly(&paths.db_file())
+        .map_err(|error| error.to_string())?
+        .ok_or("Journal database is missing")?;
+    let count = store::history_count(&conn).map_err(|error| error.to_string())?;
+    Ok((count, status.db_size_bytes))
 }
 
 fn save(paths: &Paths, original: &Config, draft: &Config) -> Result<Option<String>, String> {
@@ -79,14 +103,30 @@ fn save(paths: &Paths, original: &Config, draft: &Config) -> Result<Option<Strin
     let mut previous = original.clone();
     previous.ui = draft.ui.clone();
     let reload = previous != *draft;
+    let autostart_enabled = draft.features.contains(Feature::Autostart);
+    let autostart_changed = original.features.contains(Feature::Autostart) != autostart_enabled;
+    let service = if reload {
+        monitor::status(paths)?
+    } else {
+        None
+    };
+    let executable = (autostart_changed && service.is_none() && autostart_enabled)
+        .then(monitor::daemon_path)
+        .transpose()?;
     draft.save(&file).map_err(|error| error.to_string())?;
     if !reload {
         return Ok(None);
     }
-    Ok(match monitor::status(paths) {
-        Ok(Some(_)) => monitor::control(paths, Request::Reload).err(),
-        Ok(None) => None,
-        Err(error) => Some(error),
+    Ok(match service {
+        Some(_) => monitor::control(paths, Request::Reload).err(),
+        None if autostart_changed => autostart::set_autostart(
+            &paths.autostart_file(),
+            executable.as_deref().unwrap_or(Path::new("")),
+            autostart_enabled,
+        )
+        .err()
+        .map(|error| format!("Autostart update failed: {error}")),
+        None => None,
     })
 }
 
@@ -135,11 +175,15 @@ pub struct Settings {
     excluded: String,
     folder_error: Option<&'static str>,
     invalid_exclusion: bool,
-    confirm: bool,
+    confirm: Option<(u64, u64)>,
     pub wiped: bool,
 }
 
 impl Settings {
+    pub fn preview_wipe(&mut self, summary: (u64, u64)) {
+        self.confirm = Some(summary);
+    }
+
     pub fn load(&mut self, result: Result<Box<Config>, String>) {
         *self = Self::default();
         match result {
@@ -216,7 +260,11 @@ impl Settings {
             for folder in &status.folders {
                 ui.label(format!(
                     "{} {}",
-                    if folder.active { "✓" } else { "—" },
+                    if folder.active {
+                        t("Активна:", "Active:")
+                    } else {
+                        t("Неактивна:", "Inactive:")
+                    },
                     folder.path
                 ))
                 .on_hover_text(folder.note.as_deref().unwrap_or_default());
@@ -239,13 +287,17 @@ impl Settings {
             )
             .clicked()
         {
-            self.confirm = true;
+            action = Some(Action::PreviewWipe);
         }
-        if self.confirm {
+        if let Some((count, size)) = self.confirm {
             let modal = egui::Modal::new(egui::Id::new("wipe-confirm")).show(ui.ctx(), |ui| {
                 ui.heading(t("Стереть всю историю?", "Erase all history?"));
                 ui.label(t("Все записи журнала будут удалены без возможности восстановления. Файлы и настройки сохранятся.",
                     "All journal records will be permanently erased. Your files and settings will be kept."));
+                ui.label(format!("{} {count} · {} {:.2} MiB", t("Сохранено записей:", "Saved records:"),
+                    t("Размер базы:", "Database size:"), size as f64 / 1_048_576.0));
+                ui.small(t("События, поступившие до очистки, тоже будут удалены.",
+                    "Events received before erasing will also be removed."));
                 ui.horizontal(|ui| {
                     if ui.button(t("Отмена", "Cancel")).clicked() { ui.close(); }
                     if ui.button(t("Стереть всю историю", "Erase all history")).clicked() {
@@ -256,7 +308,7 @@ impl Settings {
                 });
             });
             if modal.should_close() {
-                self.confirm = false;
+                self.confirm = None;
             }
         }
         ui.separator();

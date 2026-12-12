@@ -66,7 +66,7 @@ pub fn start(paths: &Paths, input: &str) -> Result<(), String> {
     verify_folder(status(paths)?, &folder)
 }
 
-fn daemon_path() -> Result<std::path::PathBuf, String> {
+pub fn daemon_path() -> Result<std::path::PathBuf, String> {
     let sibling = std::env::current_exe()
         .map_err(|error| error.to_string())?
         .with_file_name("backtraild");

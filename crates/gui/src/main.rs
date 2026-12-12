@@ -15,7 +15,7 @@ use backtrail_core::protocol::Status;
 use backtrail_core::search::{self, History, Hit, RESULT_LIMIT};
 use backtrail_core::timeline::{self as journal, Range, Snapshot};
 use eframe::egui;
-use time::{macros::format_description, OffsetDateTime, UtcOffset};
+use time::macros::format_description;
 
 enum Query {
     Find(String),
@@ -54,7 +54,7 @@ enum Answer {
     History(Option<History>),
     Timeline(Box<Snapshot>),
     Removed(Vec<search::Entry>),
-    Settings(Option<Result<Box<Config>, String>>, bool),
+    Settings(settings::Outcome),
     Error(String),
 }
 
@@ -99,7 +99,6 @@ struct Backtrail {
     action_error: Option<String>,
     folder: String,
     recent: bool,
-    offset: UtcOffset,
     tab: Tab,
     timeline: timeline::Timeline,
     removed: removed::Removed,
@@ -137,7 +136,6 @@ impl Backtrail {
             action_error: None,
             folder: String::new(),
             recent: true,
-            offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
             tab: Tab::Search,
             timeline: timeline::Timeline::new(),
             removed: removed::Removed::default(),
@@ -172,8 +170,15 @@ impl Backtrail {
     }
 
     fn receive(&mut self) {
-        let Ok(update) = self.answers.try_recv() else {
-            return;
+        let update = match self.answers.try_recv() {
+            Ok(update) => update,
+            Err(mpsc::TryRecvError::Disconnected) if self.busy => {
+                self.busy = false;
+                self.error = Some("Background worker stopped".into());
+                self.action_error = self.error.clone();
+                return;
+            }
+            Err(_) => return,
         };
         self.busy = false;
         if let Some(service) = update.service {
@@ -183,7 +188,7 @@ impl Backtrail {
         match update.answer {
             Answer::Found(hits) => {
                 self.no_db = false;
-                self.empty = hits.is_empty() && !self.term.trim().is_empty();
+                self.empty = hits.is_empty() && !self.recent;
                 self.hits = hits;
                 if self.hits.len() == 1 {
                     self.select(0);
@@ -201,8 +206,8 @@ impl Backtrail {
                 self.no_db = false;
                 self.removed.rows = rows;
             }
-            Answer::Settings(config, wiped) => {
-                if let Some(config) = config {
+            Answer::Settings(outcome) => {
+                if let Some(config) = outcome.config {
                     if let Ok(config) = &config {
                         self.lang = config
                             .ui
@@ -213,10 +218,14 @@ impl Backtrail {
                     }
                     self.settings.load(config);
                 }
-                if wiped {
+                if let Some(summary) = outcome.wipe_summary {
+                    self.settings.preview_wipe(summary);
+                }
+                if outcome.wiped {
                     self.hits.clear();
                     self.history = None;
-                    self.timeline.snapshot = None;
+                    self.selected = None;
+                    self.timeline.begin();
                     self.removed.rows.clear();
                     self.settings.wiped = true;
                 }
@@ -246,7 +255,11 @@ impl Backtrail {
                 for folder in &status.folders {
                     ui.label(format!(
                         "{}  {}",
-                        if folder.active { "✓" } else { "—" },
+                        if folder.active {
+                            t("Активна:", "Active:")
+                        } else {
+                            t("Неактивна:", "Inactive:")
+                        },
                         folder.path
                     ))
                     .on_hover_text(folder.note.as_deref().unwrap_or_default());
@@ -366,18 +379,15 @@ impl Backtrail {
                             && old.file_name() != entry.path.file_name()
                     });
                     let operation = text::operation(self.lang, &entry.op, renamed);
-                    let date =
-                        OffsetDateTime::from_unix_timestamp_nanos(i128::from(entry.ts) * 1_000_000)
-                            .ok()
-                            .and_then(|timestamp| {
-                                timestamp
-                                    .to_offset(self.offset)
-                                    .format(format_description!(
-                                        "[year]-[month]-[day] [hour]:[minute]:[second]"
-                                    ))
-                                    .ok()
-                            })
-                            .unwrap_or_default();
+                    let date = timeline::local_time(entry.ts)
+                        .and_then(|timestamp| {
+                            timestamp
+                                .format(format_description!(
+                                    "[year]-[month]-[day] [hour]:[minute]:[second]"
+                                ))
+                                .ok()
+                        })
+                        .unwrap_or_default();
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), row_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -415,7 +425,7 @@ impl eframe::App for Backtrail {
             let t = |ru, en| text::local(self.lang, ru, en);
             let tab = ui
                 .add_enabled_ui(!self.busy, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let mut tab = self.tab;
                         for (option, label) in [
                             (Tab::Search, labels.search),
@@ -431,6 +441,7 @@ impl eframe::App for Backtrail {
                 })
                 .inner;
             if tab != self.tab {
+                self.action_error = None;
                 self.tab = tab;
                 match tab {
                     Tab::Search => self.find(),

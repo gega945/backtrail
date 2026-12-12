@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod config;
 pub mod consts;
 pub mod db;

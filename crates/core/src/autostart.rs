@@ -1,8 +1,8 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
-use backtrail_core::consts::APP_NAME;
+use crate::consts::APP_NAME;
 
 fn quote_exec(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -41,14 +41,17 @@ pub fn desktop_entry(exe: &Path) -> String {
 
 pub fn set_autostart(desktop_file: &Path, exe: &Path, enabled: bool) -> io::Result<()> {
     if enabled {
-        if let Some(dir) = desktop_file.parent() {
-            fs::create_dir_all(dir)?;
-        }
+        let dir = desktop_file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(dir)?;
         let wanted = desktop_entry(exe);
         if fs::read_to_string(desktop_file).is_ok_and(|cur| cur == wanted) {
             return Ok(());
         }
-        fs::write(desktop_file, wanted)
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(wanted.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(desktop_file).map_err(|error| error.error)?;
+        Ok(())
     } else {
         match fs::remove_file(desktop_file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),

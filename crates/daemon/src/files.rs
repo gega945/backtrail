@@ -104,7 +104,20 @@ impl Collector {
     }
 
     pub fn status(&self) -> Vec<FolderState> {
-        self.folders.lock().unwrap().clone()
+        let mut folders = self.folders.lock().unwrap().clone();
+        if !self.is_running() {
+            for folder in &mut folders {
+                folder.active = false;
+                folder.note = Some("file collector stopped".into());
+            }
+        }
+        folders
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
     }
 }
 

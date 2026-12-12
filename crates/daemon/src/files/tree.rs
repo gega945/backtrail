@@ -113,11 +113,9 @@ impl Tree {
                 self.failures.insert(root, "folder is excluded or invalid");
                 continue;
             }
-            if let Some(parent) = root
-                .ancestors()
-                .skip(1)
-                .find(|path| path.is_dir() && filter::valid_root(path))
-            {
+            if let Some(parent) = root.ancestors().skip(1).find(|path| {
+                path.is_dir() && filter::valid_root(path) && !self.filter.excluded(path)
+            }) {
                 self.watch(parent);
             }
             self.scan(&root);
@@ -371,6 +369,9 @@ impl Tree {
             return;
         }
         if mask.contains(E::MOVED_FROM) {
+            if !is_dir {
+                self.known.remove(&path);
+            }
             journal.from(raw.cookie, path, is_dir, ts);
             return;
         }
