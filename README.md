@@ -17,6 +17,8 @@ Open **Backtrail** from the applications menu. In the setup wizard choose your f
 
 To uninstall, first disable login autostart, save, stop the service, and close the window. Run `sudo apt remove backtrail` for the `.deb` or `sh uninstall.sh` from the extracted archive. Both keep the journal and settings. Avoid installing both variants for the same user.
 
+Package checks: `.deb` on Linux Mint 21.3 (isolated install root) and Ubuntu 24.04 (container); per-user archive on Ubuntu 24.04 and Fedora 44 (containers). Window checks used X11 via Xvfb. Other distributions and native Wayland were not tested for this release.
+
 ## Privacy and limits
 
 - Recording is off by default. File monitoring is limited to chosen folders and respects exclusions. Optional desktop collectors can record application names, window titles, and idle periods. Settings lets you disable title storage and exclude apps or windows.
