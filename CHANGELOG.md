@@ -31,6 +31,8 @@ All notable changes are listed here. Format based on Keep a Changelog.
 - GPL-3.0-or-later license, CI workflow (fmt, clippy, test).
 
 ### Fixed
+- Keep pending file edits when a file is removed, renamed, or promptly recreated. A move matching both its old and new names now counts only once toward the search candidate limit.
+- The first-run recording options scroll when the window is short.
 - Live reload leaves unaffected collectors running and applies database batching settings without restarting the service.
 - Autostart can be enabled or disabled while the service is stopped; history uses the local offset of each event.
 - The erase confirmation shows the number of saved records and the database size.

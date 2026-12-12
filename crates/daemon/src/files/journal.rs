@@ -143,6 +143,10 @@ impl Journal {
     }
 
     pub fn activity(&mut self, tree: &Tree, op: FileOp, path: PathBuf, is_dir: bool, ts: i64) {
+        if op == FileOp::Create {
+            self.flush_recent(tree, &path);
+            self.recent_trash.remove(&path);
+        }
         let event = FileEvent {
             ts,
             op,
@@ -169,6 +173,12 @@ impl Journal {
             self.recent.insert(path, (due, None));
         }
         self.stage(tree, event, Instant::now());
+    }
+
+    pub fn flush_recent(&mut self, tree: &Tree, path: &Path) {
+        if let Some((due, Some(event))) = self.recent.remove(path) {
+            self.stage(tree, event, due - self.coalesce);
+        }
     }
 
     pub fn from(&mut self, cookie: u32, path: PathBuf, dir: bool, ts: i64) {
@@ -273,6 +283,10 @@ impl Journal {
 
     pub fn to(&mut self, cookie: u32, path: PathBuf, dir: bool, ts: i64, tree: &mut Tree) {
         let target = tree.filter.allowed(&path, dir);
+        if target && !dir {
+            self.flush_recent(tree, &path);
+            self.recent_trash.remove(&path);
+        }
         let Some(source) = self.moves.remove(&cookie) else {
             if target {
                 tree.move_tree(&path, &path, dir, true);

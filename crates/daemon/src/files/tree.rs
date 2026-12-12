@@ -370,6 +370,7 @@ impl Tree {
         }
         if mask.contains(E::MOVED_FROM) {
             if !is_dir {
+                journal.flush_recent(self, &path);
                 self.known.remove(&path);
             }
             journal.from(raw.cookie, path, is_dir, ts);
@@ -395,6 +396,7 @@ impl Tree {
             if is_dir {
                 self.remove(&path);
             } else {
+                journal.flush_recent(self, &path);
                 self.known.remove(&path);
             }
             journal.deleted(path, is_dir, ts);

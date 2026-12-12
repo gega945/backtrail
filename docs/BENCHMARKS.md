@@ -72,8 +72,11 @@ immediately before the measurement, so this is not a cold disk-cache benchmark.
 | Broad filename term, 100,000 matches | 3.68 s | 3.64 s | < 100 ms |
 | Daily timeline, 100,000 file events | 104.92 ms | 98.39 ms | < 300 ms |
 
-Broad searches still miss the latency target. Desktop responsiveness under
-sustained load has not been measured.
+In a follow-up audit, deduplicating matching move events before applying the
+candidate limit preserved the ranking and yielded medians of 2.60 ms for an
+exact name, 57.37 ms for a partial name, and 3.32 s for the broad term. Broad
+searches still miss the latency target. Desktop responsiveness under sustained
+load has not been measured.
 
 In two fresh-profile trials under Xvfb with software rendering, the release
 window mapped about 102 ms after launch (50 ms polling interval). Mapping is

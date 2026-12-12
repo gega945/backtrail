@@ -86,26 +86,31 @@ pub fn find(conn: &Connection, needle: &str) -> rusqlite::Result<Vec<Hit>> {
         )
     };
     // Include earlier departures so a recreated file does not hide its predecessor.
+    // A move can match both paths; count it once against the seed budget and
+    // keep the stronger rank if only one of the paths matches by filename.
     let sql = format!(
         "WITH matching_paths AS MATERIALIZED (
           SELECT p.id, instr(backtrail_lower(p.name), ?1)=0 AS folder_only
           FROM {source} WHERE {condition}
-        )
-        SELECT e.id,e.ts,e.op,target.path,target.raw,old.path,old.raw,e.is_dir FROM matching_paths p
-      JOIN file_events e ON e.id IN (
-        SELECT id FROM (
-          SELECT id FROM (
-            SELECT id, ts FROM file_events WHERE path_id=p.id AND op<>'bulk'
-            UNION ALL
-            SELECT id, ts FROM file_events WHERE old_path_id=p.id
-          ) ORDER BY ts DESC, id DESC LIMIT 1
-        )
-        UNION ALL
-        SELECT id FROM file_events WHERE path_id=p.id AND op IN ('delete','move_out','moved_from')
-        UNION ALL
-        SELECT id FROM file_events WHERE old_path_id=p.id AND op IN ('move','trash')
-      ) JOIN paths target ON target.id=e.path_id LEFT JOIN paths old ON old.id=e.old_path_id
-       ORDER BY p.folder_only, e.ts DESC, e.id DESC LIMIT ?3"
+         ), seeds AS MATERIALIZED (
+           SELECT e.id,e.ts,MIN(p.folder_only) AS folder_only FROM matching_paths p
+           JOIN file_events e ON e.id IN (
+             SELECT id FROM (
+               SELECT id FROM (
+                 SELECT id, ts FROM file_events WHERE path_id=p.id AND op<>'bulk'
+                 UNION ALL
+                 SELECT id, ts FROM file_events WHERE old_path_id=p.id
+               ) ORDER BY ts DESC, id DESC LIMIT 1
+             )
+             UNION ALL
+             SELECT id FROM file_events WHERE path_id=p.id AND op IN ('delete','move_out','moved_from')
+             UNION ALL
+             SELECT id FROM file_events WHERE old_path_id=p.id AND op IN ('move','trash')
+           ) GROUP BY e.id ORDER BY folder_only, e.ts DESC, e.id DESC LIMIT ?3
+        ) SELECT e.id,e.ts,e.op,target.path,target.raw,old.path,old.raw,e.is_dir FROM seeds
+          JOIN file_events e ON e.id=seeds.id
+          JOIN paths target ON target.id=e.path_id LEFT JOIN paths old ON old.id=e.old_path_id
+          ORDER BY seeds.folder_only, seeds.ts DESC, seeds.id DESC"
     );
     conn.create_scalar_function(
         "backtrail_lower",
@@ -296,6 +301,33 @@ fn walk(conn: &Connection, seed: &Entry, forward: bool) -> rusqlite::Result<(Vec
 mod tests {
     use super::*;
     use crate::events::{Event, FileEvent, FileOp};
+
+    #[test]
+    fn matching_both_sides_of_moves_does_not_consume_the_seed_budget_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_rw(&dir.path().join("test.db")).unwrap();
+        let mut events = Vec::new();
+        for file in 0..=RESULT_LIMIT {
+            for step in 0..2 {
+                events.push(Event::File(FileEvent {
+                    ts: (file * 2 + step) as i64,
+                    op: FileOp::Move,
+                    path: format!("/watch/report-{file}-{step}").into(),
+                    old_path: Some(if step == 0 {
+                        format!("/watch/report-{file}-source").into()
+                    } else {
+                        format!("/watch/report-{file}-0").into()
+                    }),
+                    is_dir: false,
+                    count: None,
+                }));
+            }
+        }
+        crate::store::write_batch(&db, &events).unwrap();
+        let hits = find(&db, "report").unwrap();
+        assert_eq!(hits.len(), RESULT_LIMIT + 1);
+        assert_eq!(hits.last().unwrap().path, Path::new("/watch/report-0-1"));
+    }
 
     #[test]
     fn short_unicode_search_is_case_insensitive_and_prefers_names() {

@@ -129,7 +129,11 @@ impl Setup {
                         if ui.button(labels.starter).clicked() {
                             select_starter(&mut self.draft, SessionKind::detect());
                         }
-                        settings::feature_checkboxes(ui, lang, &mut self.draft, &FEATURES);
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.available_height() - 55.0).max(65.0))
+                            .show(ui, |ui| {
+                                settings::feature_checkboxes(ui, lang, &mut self.draft, &FEATURES);
+                            });
                     }
                     4 => {
                         ui.heading(labels.ignored);

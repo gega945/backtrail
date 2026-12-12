@@ -122,6 +122,47 @@ fn a_modification_is_visible_while_the_service_is_running() {
 }
 
 #[test]
+fn modification_survives_removal_and_immediate_recreation() {
+    use std::fs;
+    let env = Env::new();
+    let root = env.root.join("watch");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("document");
+    fs::write(&file, "old").unwrap();
+    let mut cfg = Config::default();
+    cfg.watch.folders.push(root);
+    cfg.features.set(Feature::Files, true);
+    cfg.save(&env.paths.config_file()).unwrap();
+    let mut child = env.start();
+    fs::write(&file, "updated").unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "new file").unwrap();
+    send(&env.paths.socket_file(), &Request::Shutdown).unwrap();
+    assert!(wait_exit(&mut child).success());
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='modify'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='delete'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &env.paths.db_file(),
+            "SELECT count(*) FROM file_events WHERE op='create'"
+        ),
+        1
+    );
+}
+
+#[test]
 fn a_removed_root_returns_when_the_configured_path_reappears() {
     use std::fs;
     let env = Env::new();
