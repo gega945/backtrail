@@ -4,7 +4,7 @@
 
 Backtrail is a local activity journal for your own Linux desktop. It helps you find a file by name or path, follow its recorded moves and renames, see the day's activity, and look up deletions. It records file paths and actions, not file contents.
 
-> **Vibe-coded project.** Backtrail was built with AI assistance and may contain bugs or behave unexpectedly. If you run into a problem, please [report it on GitHub](https://github.com/gega945/backtrail/issues).
+> This project is vibe-coded, so it may contain bugs and errors. If you spot a bug, report it in [Issues](https://github.com/gega945/backtrail/issues).
 
 ![Backtrail file history](docs/images/file-history.png)
 
